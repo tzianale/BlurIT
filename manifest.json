@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Simple Image Upload Detector",
+  "version": "0.0.1",
+  "description": "Detects when a file input selects an image.",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
