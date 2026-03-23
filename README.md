@@ -1,6 +1,6 @@
 # BlurIt
 
-A Firefox extension that inspects files you select on any webpage and shows you what metadata they contain — before you upload them. Warns about privacy-sensitive data like GPS coordinates, author identity, and embedded EXIF.
+A Firefox extension that inspects files you select on any webpage and shows you what metadata they contain, before you upload them. Warns about privacy-sensitive data like GPS coordinates, author identity, and embedded EXIF.
 
 ## Features
 
@@ -30,8 +30,8 @@ All file processing happens entirely in your browser. No data is sent to any ser
 
 ## Permissions
 
-- **storage** — persist scan history and notification preference across browser restarts
-- **notifications** — optional system notifications when metadata is found (can be toggled off)
+- **storage** - persist scan history and notification preference across browser restarts
+- **notifications** - optional system notifications when metadata is found (can be toggled off)
 
 ## Install
 
