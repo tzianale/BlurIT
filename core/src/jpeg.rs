@@ -56,7 +56,8 @@ fn parts(d: &[u8]) -> Option<(Vec<Part>, usize)> {
             while i + 1 < d.len() {
                 if d[i] == 0xFF {
                     let m = d[i + 1];
-                    if m != 0x00 && !(0xD0..=0xD7).contains(&m) && m != 0xFF {
+                    // Only a real marker ends the data; any other FF xx is corrupt data, kept as is.
+                    if matches!(m, 0xC0..=0xCF | 0xD8 | 0xD9 | 0xDA..=0xDF | 0xE0..=0xEF | 0xFE) {
                         break;
                     }
                 }

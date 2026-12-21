@@ -48,6 +48,38 @@ fn deref<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Object> {
     doc.dereference(o).ok().map(|(_, o)| o)
 }
 
+fn name_of(dict: &Dictionary, k: &[u8]) -> Option<Vec<u8>> {
+    dict.get(k)
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .map(|n| n.to_vec())
+}
+
+// The analyzer and the cleaner recognise things with the same tests, so whatever is
+// reported is also what gets removed.
+
+fn is_xmp_stream(s: &Stream) -> bool {
+    s.dict.has_type(b"Metadata") || name_of(&s.dict, b"Subtype").as_deref() == Some(b"XML")
+}
+
+fn is_attachment(dict: &Dictionary) -> bool {
+    dict.has(b"EF") && (name_of(dict, b"Type").as_deref() == Some(b"Filespec") || dict.has(b"F"))
+}
+
+fn is_annot(dict: &Dictionary) -> bool {
+    name_of(dict, b"Type").as_deref() == Some(b"Annot")
+        || (dict.has(b"Rect") && dict.has(b"Subtype"))
+}
+
+/// Annotations that are notes rather than page content: sticky notes and attachments.
+fn is_note(dict: &Dictionary) -> bool {
+    is_annot(dict)
+        && matches!(
+            name_of(dict, b"Subtype").as_deref(),
+            Some(b"Text") | Some(b"Popup") | Some(b"FileAttachment")
+        )
+}
+
 /// How many times the file was saved: each incremental update adds an %%EOF.
 fn versions(d: &[u8]) -> usize {
     let mut n = 0;
@@ -125,13 +157,7 @@ pub fn analyze(d: &[u8], r: &mut Report) {
 
     for (_, obj) in doc.objects.iter() {
         match obj {
-            Object::Stream(s)
-                if s.dict.has_type(b"Metadata")
-                    || s.dict
-                        .get(b"Subtype")
-                        .map(|o| o.as_name().ok() == Some(b"XML".as_slice()))
-                        .unwrap_or(false) =>
-            {
+            Object::Stream(s) if is_xmp_stream(s) => {
                 if let Ok(c) = s
                     .decompressed_content_with_limit(MAX_STREAM)
                     .or_else(|_| Ok::<_, ()>(s.content.clone()))
@@ -176,7 +202,7 @@ fn report_dict(doc: &Document, dict: &Dictionary, r: &mut Report) {
             .and_then(|o| o.as_name().ok())
             .map(|n| n.to_vec())
     };
-    if dict.has(b"EF") && (name(b"Type").as_deref() == Some(b"Filespec") || dict.has(b"F")) {
+    if is_attachment(dict) {
         let file = dict
             .get(b"UF")
             .or_else(|_| dict.get(b"F"))
@@ -202,9 +228,7 @@ fn report_dict(doc: &Document, dict: &Dictionary, r: &mut Report) {
         ));
     }
     let subtype = name(b"Subtype");
-    let is_annot =
-        name(b"Type").as_deref() == Some(b"Annot") || (dict.has(b"Rect") && subtype.is_some());
-    if is_annot {
+    if is_annot(dict) {
         if let Ok(t) = dict.get(b"T") {
             let v = text(deref(doc, t).unwrap_or(t));
             if let Some(f) = rules::finding("PDF comment", "Author", &v) {
@@ -435,29 +459,29 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
         }
     }
 
-    // Annotations: drop sticky notes and file attachments; strip authors and dates from the rest.
+    // Every object, tested the same way the analyzer tests it.
     let ids: Vec<ObjectId> = doc.objects.keys().cloned().collect();
     let mut dropped: Vec<ObjectId> = Vec::new();
     for id in &ids {
-        if let Some(Object::Dictionary(dict)) | Some(Object::Stream(Stream { dict, .. })) =
-            doc.objects.get_mut(id)
-        {
+        let Some(obj) = doc.objects.get_mut(id) else {
+            continue;
+        };
+        if let Object::Stream(st) = obj {
+            if is_xmp_stream(st) || st.dict.has_type(b"EmbeddedFile") {
+                *obj = Object::Null;
+                continue;
+            }
+        }
+        if let Object::Dictionary(dict) | Object::Stream(Stream { dict, .. }) = obj {
             dict.remove(b"Metadata");
             dict.remove(b"PieceInfo");
-            let sub = dict
-                .get(b"Subtype")
-                .ok()
-                .and_then(|o| o.as_name().ok())
-                .map(|n| n.to_vec());
-            let annot = dict.has(b"Rect") && sub.is_some();
-            if annot
-                && matches!(
-                    sub.as_deref(),
-                    Some(b"Text") | Some(b"Popup") | Some(b"FileAttachment")
-                )
-            {
+            if is_attachment(dict) {
+                dict.remove(b"EF");
+                dict.remove(b"RF");
+            }
+            if is_note(dict) {
                 dropped.push(*id);
-            } else if annot {
+            } else if is_annot(dict) {
                 for k in [b"T".as_slice(), b"M", b"CreationDate", b"NM"] {
                     dict.remove(k);
                 }
@@ -536,7 +560,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     }
 
     for id in dropped {
-        doc.objects.remove(&id);
+        doc.objects.insert(id, Object::Null);
     }
     // Metadata streams and embedded files are now unreferenced: drop them.
     doc.prune_objects();

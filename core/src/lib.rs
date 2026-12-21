@@ -104,8 +104,35 @@ pub fn analyze(d: &[u8]) -> Report {
     r.finish()
 }
 
+/// Findings `clean` leaves on purpose: removing them could break the file.
+pub const UNREMOVABLE: &[&str] = &["Hidden sheet", "Hidden slide", "Hidden rows or columns"];
+
+fn removable(r: &Report) -> usize {
+    r.findings
+        .iter()
+        .filter(|f| !UNREMOVABLE.contains(&f.label.as_str()))
+        .count()
+}
+
 /// A copy of the file without its metadata.
+///
+/// The copy is checked again before it is returned. If a pass left something (a damaged
+/// file can parse differently once rewritten), it is cleaned again; if it still holds
+/// anything removable after three passes, cleaning fails instead of returning it.
 pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
+    let mut out = clean_once(d)?;
+    for _ in 0..3 {
+        if removable(&analyze(&out)) == 0 {
+            return Ok(out);
+        }
+        out = clean_once(&out)?;
+    }
+    Err(CleanError::CannotRemove(
+        "BlurIt couldn't remove everything from this damaged file".into(),
+    ))
+}
+
+fn clean_once(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     match detect(d) {
         Format::Jpeg => jpeg::clean(d),
         Format::Png => png::clean(d),
