@@ -56,8 +56,9 @@ fn parts(d: &[u8]) -> Option<(Vec<Part>, usize)> {
             while i + 1 < d.len() {
                 if d[i] == 0xFF {
                     let m = d[i + 1];
-                    // Only a real marker ends the data; any other FF xx is corrupt data, kept as is.
-                    if matches!(m, 0xC0..=0xCF | 0xD8 | 0xD9 | 0xDA..=0xDF | 0xE0..=0xEF | 0xFE) {
+                    // As in libjpeg: any FF xx other than stuffing, a restart or a fill
+                    // byte is a marker and ends the data.
+                    if m != 0x00 && !(0xD0..=0xD7).contains(&m) && m != 0xFF {
                         break;
                     }
                 }
@@ -66,11 +67,19 @@ fn parts(d: &[u8]) -> Option<(Vec<Part>, usize)> {
             if i + 1 >= d.len() {
                 i = d.len();
             }
+            // Fill bytes (FF FF … xx) before the marker belong to the marker, not the data:
+            // otherwise dropping that marker would glue an FF onto the next data byte and
+            // turn it into a new marker.
+            let mut end = i;
+            while end > start && d[end - 1] == 0xFF && i < d.len() {
+                end -= 1;
+            }
             out.push(Part {
                 kind: Kind::Data,
                 start,
-                end: i,
+                end,
             });
+            i = end;
             continue;
         }
         // Skip fill bytes.
