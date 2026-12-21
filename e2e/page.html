@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>BlurIt test page</title></head>
+<body>
+  <h1>Upload test page</h1>
+  <input type="file" id="picker" multiple>
+  <div id="dropzone" style="width:300px;height:120px;border:2px dashed #888">Drop here</div>
+  <div id="pastezone" contenteditable="true" style="width:300px;height:60px;border:1px solid #888">Paste here</div>
+  <upload-box id="shadowhost" style="display:block;width:300px;height:40px;border:1px solid #888"></upload-box>
+  <pre id="log"></pre>
+  <script>
+    // Records every file the page receives, with a SHA-256 of its bytes.
+    window.received = [];
+    async function record(via, files) {
+      for (const f of files) {
+        const buf = await f.arrayBuffer();
+        const hash = await crypto.subtle.digest("SHA-256", buf);
+        const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        window.received.push({ via, name: f.name, size: f.size, sha: hex });
+        document.getElementById("log").textContent = JSON.stringify(window.received, null, 1);
+      }
+    }
+    document.getElementById("picker").addEventListener("change", (e) => record("picker", e.target.files));
+    const dz = document.getElementById("dropzone");
+    dz.addEventListener("dragover", (e) => e.preventDefault());
+    dz.addEventListener("drop", (e) => { e.preventDefault(); record("drop", e.dataTransfer.files); });
+    document.addEventListener("paste", (e) => {
+      if (e.clipboardData.files.length) { e.preventDefault(); record("paste", e.clipboardData.files); }
+    });
+
+    // A component with its file input in a closed shadow root, listening for "change"
+    // (which never leaves the shadow tree).
+    customElements.define("upload-box", class extends HTMLElement {
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: "closed" });
+        const input = document.createElement("input");
+        input.type = "file";
+        input.addEventListener("change", () => record("shadow", input.files));
+        root.append(input);
+        window.shadowInput = input; // for the test driver only
+      }
+    });
+
+    // Helpers the test calls to simulate drop and paste with a sample file.
+    async function sampleFile(path) {
+      const blob = await (await fetch(path)).blob();
+      return new File([blob], path.split("/").pop(), { type: blob.type || "image/jpeg" });
+    }
+    window.simulateDrop = async (path) => {
+      const dt = new DataTransfer();
+      dt.items.add(await sampleFile(path));
+      dz.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    };
+    window.simulatePaste = async (path) => {
+      const dt = new DataTransfer();
+      dt.items.add(await sampleFile(path));
+      document.getElementById("pastezone").dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+    };
+  </script>
+</body>
+</html>

@@ -9,8 +9,19 @@
   const host = location.hostname;
   let rule = "ask"; // "clean" | "ask" | "never"
   let replaying = false; // true while we re-dispatch an event ourselves
-  let bypassOnce = false; // let the next drop/paste through untouched
+  // After a page ignores a re-sent drop or paste, the same files may go through once,
+  // unchanged, for 30 s. Tied to the event type and the exact files.
+  let bypass = null; // { type, key, until }
   const pending = new WeakSet();
+  const fileKey = (files) => Array.from(files).map((f) => `${f.name}|${f.size}|${f.type}`).join("/");
+  function allowBypass(type, files) {
+    bypass = { type, key: fileKey(files), until: Date.now() + 30000 };
+  }
+  function takeBypass(type, files) {
+    const ok = bypass && bypass.type === type && bypass.until > Date.now() && bypass.key === fileKey(files);
+    if (ok) bypass = null;
+    return ok;
+  }
 
   browser.storage.local.get("rules").then((d) => {
     rule = ((d.rules || {})[host]) || "ask";
@@ -21,6 +32,42 @@
 
   const isFileInput = (el) => el instanceof HTMLInputElement && el.type === "file";
   const realTarget = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
+
+  // Shadow DOM: "change" never leaves a shadow tree, and a closed tree hides its inputs
+  // from listeners on window. So every shadow root the user touches gets the same
+  // capture listeners as window (Firefox gives content scripts openOrClosedShadowRoot).
+  const hooked = new WeakSet();
+  function hookRoot(root) {
+    if (!root || hooked.has(root)) return;
+    hooked.add(root);
+    root.addEventListener("input", onPick, true);
+    root.addEventListener("change", onPick, true);
+    let n = 0;
+    for (const el of root.querySelectorAll("*")) {
+      if (++n > 5000) break;
+      if (el.openOrClosedShadowRoot) hookRoot(el.openOrClosedShadowRoot);
+    }
+  }
+  function hookPath(e) {
+    for (const node of e.composedPath ? e.composedPath() : []) {
+      if (node instanceof Element && node.openOrClosedShadowRoot) hookRoot(node.openOrClosedShadowRoot);
+    }
+  }
+  for (const type of ["pointerdown", "keydown", "focusin", "dragenter"]) {
+    window.addEventListener(type, hookPath, true);
+  }
+
+  // The innermost element under a shadow host: at a point (drop) or with focus (paste).
+  function deepTarget(e, point) {
+    let t = realTarget(e);
+    for (let i = 0; i < 32 && t && t.openOrClosedShadowRoot; i++) {
+      const root = t.openOrClosedShadowRoot;
+      const inner = point ? root.elementFromPoint(e.clientX, e.clientY) : root.activeElement;
+      if (!inner || inner === t) break;
+      t = inner;
+    }
+    return t;
+  }
 
   function replay(fn) {
     replaying = true;
@@ -58,6 +105,7 @@
         : choice.files[i] === files[i] ? "original" : "clean",
     ]);
     browser.runtime.sendMessage({ type: "outcome", outcomes }).catch(() => {});
+    if (choice.files) choice.files = await Promise.all(choice.files.map((f, i) => forPage(f, files[i])));
     return choice;
   }
 
@@ -65,8 +113,19 @@
     return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
   }
 
+  // Files and lists the page can read. A File made in this content script stays behind
+  // Firefox's Xray wall ("Permission denied" for the page), so clean copies are rebuilt
+  // with the page's own constructors.
+  const pageWin = window.wrappedJSObject || window;
+  async function forPage(file, original) {
+    if (file === original) return original;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const opts = { type: file.type, lastModified: file.lastModified };
+    if (typeof cloneInto !== "function") return new File([bytes], file.name, opts);
+    return new pageWin.File(cloneInto([bytes], window), file.name, cloneInto(opts, window));
+  }
   function toFileList(files) {
-    const dt = new DataTransfer();
+    const dt = new pageWin.DataTransfer();
     for (const f of files) dt.items.add(f);
     return dt;
   }
@@ -81,12 +140,22 @@
     if (pending.has(input)) return; // the second event of the input/change pair
     pending.add(input);
     const files = Array.from(input.files);
+    // Until the user decides, the page must not be able to read the original.
+    input.files = new DataTransfer().files;
     decide(files).then((choice) => {
       if (choice.cancel) {
         input.value = "";
         return;
       }
-      if (choice.files.some((f, i) => f !== files[i])) input.files = toFileList(choice.files).files;
+      input.files = toFileList(choice.files).files;
+      replay(() => {
+        input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }).catch((err) => {
+      // Never lose the upload: hand the page the original.
+      console.error("BlurIt:", err);
+      input.files = toFileList(files).files;
       replay(() => {
         input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -102,9 +171,9 @@
     if (replaying || rule === "never") return;
     const dt = e.dataTransfer;
     if (!dt || !dt.files || dt.files.length === 0) return;
-    const target = realTarget(e);
+    const target = deepTarget(e, true);
     if (isFileInput(target)) return; // the browser fills the input; onPick handles it
-    if (bypassOnce) { bypassOnce = false; return; }
+    if (takeBypass("drop", dt.files)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     const files = Array.from(dt.files);
@@ -119,7 +188,7 @@
       replay(() => target.dispatchEvent(ev));
       if (!ev.defaultPrevented) {
         // The page relied on the browser's own drop handling, which a re-sent event can't trigger.
-        bypassOnce = true;
+        allowBypass("drop", files);
         toast("This page didn't take the file from BlurIt. Drop it again to upload it unchanged.");
       }
     });
@@ -142,19 +211,22 @@
     if (replaying || rule === "never") return;
     const cd = e.clipboardData;
     if (!cd || !cd.files || cd.files.length === 0) return;
-    if (bypassOnce) { bypassOnce = false; return; }
+    if (takeBypass("paste", cd.files)) return;
     const files = Array.from(cd.files);
     if (!canReplayPaste) {
-      // Can't hand the page a different file: warn instead, without blocking.
-      browser.runtime.sendMessage({ type: "inspect", files }).then((results) => {
-        const bad = results.filter((r) => r.report.score !== "green");
-        if (bad.length) panel(results, files, { warnOnly: true });
-      }).catch(() => {});
+      // Firefox can't hand the page a different pasted file. Image data copied from the
+      // screen or a page is turned into a file by the browser and carries no metadata,
+      // so it passes. A file copied from disk is held until the user has seen what it
+      // reveals; pasting again lets it through.
+      if (!fromDisk(cd, files)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      holdPaste(files);
       return;
     }
     e.preventDefault();
     e.stopImmediatePropagation();
-    const target = realTarget(e);
+    const target = deepTarget(e, false);
     decide(files).then((choice) => {
       if (choice.cancel) return;
       const ev = new ClipboardEvent("paste", {
@@ -162,11 +234,48 @@
       });
       replay(() => target.dispatchEvent(ev));
       if (!ev.defaultPrevented) {
-        bypassOnce = true;
+        allowBypass("paste", files);
         toast("This page didn't take the file from BlurIt. Paste again to upload it unchanged.");
       }
     });
   }, true);
+
+  function fromDisk(cd, files) {
+    const types = Array.from(cd.types || []);
+    if (types.includes("application/x-moz-file") || types.includes("text/uri-list")) return true;
+    return files.some((f) => Date.now() - f.lastModified > 10000);
+  }
+
+  async function holdPaste(files) {
+    let results;
+    try {
+      results = await withTimeout(browser.runtime.sendMessage({ type: "inspect", files }), 60000);
+    } catch (e) {
+      allowBypass("paste", files);
+      toast("BlurIt couldn't check this file. Paste again to upload it unchanged.");
+      return;
+    }
+    if (results.every((r) => r.report.score === "green")) {
+      allowBypass("paste", files);
+      toast("BlurIt found nothing in this file. Paste again to upload it.");
+      return;
+    }
+    const choice = await panel(results, files, { paste: true });
+    browser.runtime.sendMessage({
+      type: "outcome",
+      outcomes: results.map((r) => [r.name, choice.outcome || "cancelled"]),
+    }).catch(() => {});
+  }
+
+  function download(file) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    (document.body || document.documentElement).append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
 
   // ---------- In-page UI (closed shadow root, so the page can't read or style it) ----------
 
@@ -207,7 +316,10 @@
       const box = el("section", "panel");
       box.setAttribute("role", "dialog");
       box.setAttribute("aria-label", "BlurIt");
-      box.append(el("h2", null, opts.warnOnly ? "This pasted file reveals data" : "Before you upload"));
+      box.append(el("h2", null, opts.paste ? "Before you paste this file" : "Before you upload"));
+      if (opts.paste) {
+        box.append(el("p", "hint", "Firefox doesn't let BlurIt swap a pasted file. Download a clean copy and upload that, or paste the original again."));
+      }
 
       for (const res of results) {
         const card = el("div", "file " + res.report.score);
@@ -238,10 +350,26 @@
 
       const actions = el("div", "actions");
       const done = (choice) => { box.remove(); resolve(choice); };
-      if (opts.warnOnly) {
-        const ok = el("button", "primary", "OK");
-        ok.onclick = () => done({ files });
-        actions.append(ok);
+      if (opts.paste) {
+        const cleanable = results.filter((x) => x.clean);
+        if (cleanable.length) {
+          const dl = el("button", "primary", "Download clean copy");
+          dl.onclick = () => {
+            cleanable.forEach((x) => download(x.clean));
+            toast("Saved. Upload the clean copy from your downloads instead.");
+            done({ outcome: "downloaded clean copy" });
+          };
+          actions.append(dl);
+        }
+        const orig = el("button", cleanable.length ? "secondary" : "primary", "Paste original");
+        orig.onclick = () => {
+          allowBypass("paste", files);
+          toast("Paste again to upload the original.");
+          done({ outcome: "original" });
+        };
+        const cancel = el("button", "link", "Cancel");
+        cancel.onclick = () => done({ outcome: "cancelled" });
+        actions.append(orig, cancel);
       } else {
         const anyClean = results.some((x) => x.clean);
         if (anyClean) {
@@ -284,6 +412,7 @@
     li { margin: 2px 0; overflow-wrap: anywhere; }
     li.red .label { color: #c62828; font-weight: 600; }
     li.more { list-style: none; color: #5b6472; margin-left: -16px; }
+    .hint { margin: -4px 0 10px; color: #5b6472; font-size: 12px; }
     .warn { margin: 6px 0 0; color: #8a4b00; font-size: 12px; }
     .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
     button { font: inherit; border-radius: 7px; padding: 7px 12px; cursor: pointer; border: 1px solid transparent; }

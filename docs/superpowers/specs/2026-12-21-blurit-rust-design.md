@@ -79,8 +79,11 @@ Format detection by magic bytes, not by the MIME type the page reports.
   - **never touch:** nothing is intercepted.
 - Files above 200 MB (my call) are not cleaned: analysed from the head and tail only and
   passed through with a note.
-- A re-dispatched paste where Firefox doesn't accept the synthetic event falls back to a
-  warning.
+- Paste: Firefox ignores `clipboardData` in a synthetic paste event, so a pasted file can't
+  be swapped. Image data the browser makes itself (screenshots) can't carry metadata and
+  passes. A file pasted from disk is held and checked: nothing found, or "Paste original",
+  lets the same file through on the next paste (30 s); "Download clean copy" saves it to
+  upload instead. Found during the build, by test.
 - Badge: worst score on the page as a coloured dot; popup lists files, reasons, the site
   rule, location preview and blur.
 

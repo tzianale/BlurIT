@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>BlurIt harness</title></head>
+<body>
+  <!-- Runs the real extension scripts (WASM core, background, content script) in one page
+       with a stand-in for the browser API. Used for what automation can't do through the
+       installed add-on: a paste that carries a file. -->
+  <div id="pastezone" contenteditable="true" style="width:300px;height:60px;border:1px solid #888">Paste here</div>
+  <script>
+    window.received = [];
+    async function recordFile(via, files) {
+      for (const f of files) {
+        const buf = await f.arrayBuffer();
+        const hash = await crypto.subtle.digest("SHA-256", buf);
+        const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        window.received.push({ via, name: f.name, size: f.size, sha: hex });
+      }
+    }
+    document.addEventListener("paste", (e) => {
+      if (e.clipboardData.files.length) { e.preventDefault(); recordFile("paste", e.clipboardData.files); }
+    });
+
+    let listener = null;
+    const noop = () => {};
+    window.browser = {
+      runtime: {
+        getURL: (p) => "/extension/" + p,
+        onMessage: { addListener: (fn) => { listener = fn; } },
+        sendMessage: (msg) => Promise.resolve(listener(msg, { tab: { id: 1 } })),
+      },
+      storage: { local: { get: () => Promise.resolve({}) }, onChanged: { addListener: noop } },
+      action: { setBadgeText: noop, setBadgeBackgroundColor: noop, setBadgeTextColor: noop },
+      tabs: { onUpdated: { addListener: noop }, onRemoved: { addListener: noop } },
+    };
+
+    // A paste event carrying a file, as Firefox delivers one from a file copied on disk
+    // (or, with fresh = true, from image data the browser made itself).
+    window.pasteFile = async (path, fresh) => {
+      const blob = await (await fetch(path)).blob();
+      const lastModified = fresh ? Date.now() : Date.now() - 3600 * 1000;
+      const dt = new DataTransfer();
+      dt.items.add(new File([blob], path.split("/").pop(), { type: blob.type, lastModified }));
+      const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clipboardData", { value: dt });
+      document.getElementById("pastezone").dispatchEvent(ev);
+    };
+  </script>
+  <script src="/extension/wasm/blurit_wasm.js"></script>
+  <script src="/extension/background.js"></script>
+  <script src="/extension/content.js"></script>
+</body>
+</html>

@@ -10,6 +10,7 @@ const OUTCOME_TEXT = {
   original: "Original uploaded",
   cancelled: "Upload cancelled",
   checking: "Waiting for your choice",
+  "downloaded clean copy": "Clean copy downloaded",
   "nothing found": "",
 };
 
