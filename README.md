@@ -2,12 +2,12 @@
 
 A Firefox extension that shows what a file reveals about you before you upload it, then removes it.
 
-<img src="docs/screenshot.png" alt="BlurIt's panel before an upload: GPS position, camera and owner name, a map of where the photo was taken, and two faces ready to blur" width="350">
+<img src="docs/screenshot.png" alt="Left: BlurIt's panel before an upload, with the GPS position, owner name, a map of where the photo was taken and two faces ready to blur. Right: the popup with the site rule and the files checked on the page." width="640">
 
 - **Checks** every file you pick, drop or paste on any site: GPS position, names, camera and lens serial numbers, hidden content (red); camera model, software, dates, editing history (yellow). The toolbar badge shows the worst file on the page; the popup says why.
 - **Cleans** JPEG, PNG, WebP, HEIC, TIFF, PDF and Word/Excel/PowerPoint files without re-encoding them, and uploads the clean copy instead. PDFs lose invisible and covered text, comments, attachments and earlier versions; Office files lose comments, tracked changes and authors.
 - **Shows where** a photo was taken, on a map drawn from bundled data.
-- **Blurs** faces and licence plates in photos. You can untick any area before uploading.
+- **Blurs** faces, licence plates and text in photos. Faces and plates are ticked for you; text is one click. The preview shows exactly what will be hidden.
 - **Per site**: always clean, always ask (default), or never touch, set from the popup.
 
 Everything runs on your machine. BlurIt makes no network requests. If a file can't be cleaned, the original is uploaded and BlurIt tells you why. Firefox doesn't let an extension swap a pasted file, so for a paste BlurIt offers a clean copy to download.
@@ -37,7 +37,7 @@ cargo run -p blurit-cli -- check photo.jpg   # the core from the command line
 
 ## Credits
 
-Face and plate models: [OpenCV zoo](https://github.com/opencv/opencv_zoo) YuNet (MIT) and LPD-YuNet (Apache-2.0). Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Coasts, borders and lakes: [Natural Earth](https://www.naturalearthdata.com).
+Face, plate and text models: [OpenCV zoo](https://github.com/opencv/opencv_zoo) YuNet (MIT), LPD-YuNet and PP-OCRv3 detection (Apache-2.0). Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Coasts, borders and lakes: [Natural Earth](https://www.naturalearthdata.com).
 
 ## License
 

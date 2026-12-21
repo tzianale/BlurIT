@@ -3,7 +3,7 @@ const HINTS = {
   ask: "BlurIt asks before uploading a file that reveals something.",
   never: "BlurIt does nothing on this site.",
 };
-const SCORE_TEXT = { red: "Reveals personal data", yellow: "Reveals some details", green: "Nothing found" };
+const SCORE_TEXT = { red: "Personal data", yellow: "Some details", green: "Nothing found" };
 const OUTCOME_TEXT = {
   clean: "Clean copy uploaded",
   auto: "Cleaned automatically",
@@ -54,28 +54,33 @@ async function main() {
   const files = await browser.runtime.sendMessage({ type: "tabFiles", tabId: tab.id });
   const list = document.getElementById("file-list");
   document.getElementById("empty").hidden = files.length > 0;
+  if (files.length) {
+    const flagged = files.filter((f) => f.report.score !== "green").length;
+    document.getElementById("summary").textContent =
+      `${files.length} file${files.length > 1 ? "s" : ""}` + (flagged ? `, ${flagged} flagged` : "");
+  }
   for (const f of [...files].reverse()) {
     const card = el("div", "file " + f.report.score);
     const head = el("div", "file-head");
-    head.append(el("span", "dot"), el("strong", "name", f.name));
+    head.append(el("strong", "name", f.name), el("span", "pill " + f.report.score, SCORE_TEXT[f.report.score]));
     card.append(head);
-    const sub = [SCORE_TEXT[f.report.score], OUTCOME_TEXT[f.outcome]].filter(Boolean).join(" · ");
-    card.append(el("div", "verdict", sub));
+    if (OUTCOME_TEXT[f.outcome]) card.append(el("div", "outcome", OUTCOME_TEXT[f.outcome]));
     if (f.report.findings.length) {
       const ul = el("ul");
       const seen = new Set();
       const gps = f.report.gps;
       if (gps) {
         const li = el("li", "red");
-        li.append(el("span", "label", "GPS position: "), el("span", "value", `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}`));
+        li.append(el("span", "label", "GPS position"), el("span", "value", `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}`));
         ul.append(li);
       }
-      for (const x of f.report.findings) {
+      const rank = { red: 0, yellow: 1 };
+      for (const x of [...f.report.findings].sort((a, b) => (rank[a.severity] ?? 2) - (rank[b.severity] ?? 2))) {
         if (gps && x.label === "GPS position") continue;
         if (seen.has(x.label + x.value)) continue;
         seen.add(x.label + x.value);
         const li = el("li", x.severity);
-        li.append(el("span", "label", x.label + ": "), el("span", "value", x.value));
+        li.append(el("span", "label", x.label), el("span", "value", x.value));
         ul.append(li);
       }
       card.append(ul);

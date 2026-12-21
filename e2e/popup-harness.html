@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>BlurIt popup harness</title></head>
+<body>
+  <!-- The real popup, filled with real reports: background.js checks a few sample files
+       here with a stand-in browser API, then popup.js renders them. -->
+  <script>
+    let listener = null;
+    let rules = {};
+    const noop = () => {};
+    window.browser = {
+      runtime: {
+        getURL: (p) => "/extension/" + p,
+        onMessage: { addListener: (fn) => { listener = fn; } },
+        sendMessage: (msg) => Promise.resolve(listener(msg, { tab: { id: 1 } })),
+      },
+      storage: {
+        local: { get: () => Promise.resolve({ rules }), set: (v) => { rules = v.rules; return Promise.resolve(); } },
+        onChanged: { addListener: noop },
+      },
+      action: { setBadgeText: noop, setBadgeBackgroundColor: noop, setBadgeTextColor: noop },
+      tabs: {
+        query: () => Promise.resolve([{ id: 1, url: "https://photos.example.com/upload" }]),
+        onUpdated: { addListener: noop }, onRemoved: { addListener: noop },
+      },
+    };
+    window.popupReady = (async () => {
+      const page = await (await fetch("/extension/popup/popup.html")).text();
+      const doc = new DOMParser().parseFromString(page, "text/html");
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "/extension/popup/popup.css";
+      document.head.append(css);
+      for (const img of doc.querySelectorAll("img")) img.src = "/extension/icons/icon-48.png";
+      document.body.append(...[...doc.body.children].filter((e) => e.tagName !== "SCRIPT"));
+      const files = (new URLSearchParams(location.search).get("files") || "").split(",").filter(Boolean);
+      const picked = await Promise.all(files.map(async (p) => {
+        const blob = await (await fetch(p)).blob();
+        return new File([blob], p.split("/").pop(), { type: blob.type });
+      }));
+      if (picked.length) {
+        await browser.runtime.sendMessage({ type: "inspect", files: picked });
+        await browser.runtime.sendMessage({ type: "outcome", outcomes: picked.map((f, i) => [f.name, i ? "clean" : "blurred"]) });
+      }
+      const s = document.createElement("script");
+      s.src = "/extension/popup/popup.js";
+      document.body.append(s);
+      await new Promise((ok) => { s.onload = ok; });
+      await new Promise((ok) => setTimeout(ok, 300));
+      return document.querySelectorAll(".file").length;
+    })();
+  </script>
+  <script src="/extension/background.js"></script>
+</body>
+</html>

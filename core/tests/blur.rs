@@ -87,3 +87,25 @@ fn not_a_photo_or_damaged() {
     assert!(detect(b"\xFF\xD8\xFF\xE0\x00\x10JFIF").is_err());
     assert!(blur(b"\x89PNG\r\n\x1a\n", &[]).is_err());
 }
+
+#[test]
+fn finds_text_once() {
+    // The phone number and web address painted on the truck's side.
+    let d = detect(&sample("blur/truck.jpg")).unwrap();
+    let text: Vec<_> = d.areas.iter().filter(|a| a.kind == Kind::Text).collect();
+    assert!(
+        text.iter()
+            .any(|a| a.x > 1050.0 && a.x < 1200.0 && a.y > 620.0 && a.y < 720.0),
+        "{text:?}"
+    );
+    // A plate is reported as a plate, not again as text.
+    let d = detect(&sample("blur/taxi.jpg")).unwrap();
+    let plate = d.areas.iter().find(|a| a.kind == Kind::Plate).unwrap();
+    assert!(
+        !d.areas
+            .iter()
+            .any(|a| a.kind == Kind::Text && (a.y - plate.y).abs() < plate.h),
+        "{:?}",
+        d.areas
+    );
+}

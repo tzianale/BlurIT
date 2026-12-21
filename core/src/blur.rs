@@ -18,6 +18,8 @@ use crate::{exif, jpeg};
 
 static FACE_MODEL: &[u8] = include_bytes!("../../models/face_yunet_2023mar.onnx");
 static PLATE_MODEL: &[u8] = include_bytes!("../../models/plate_lpd_yunet_2023mar.onnx");
+static TEXT_MODEL: &[u8] = include_bytes!("../../models/text_ppocrv3_2023may.onnx");
+const TEXT_SIZE: usize = 736; // PP-OCR detector input (letterboxed square)
 
 const WORK_MAX: u32 = 1600;
 const MAX_SIDE: u32 = 16_384;
@@ -32,6 +34,7 @@ const NMS_IOU: f32 = 0.3;
 pub enum Kind {
     Face,
     Plate,
+    Text,
 }
 
 /// A box in the photo as it is displayed (orientation applied), in pixels.
@@ -77,12 +80,22 @@ fn load(bytes: &[u8]) -> TractResult<Plan> {
         .into_runnable()
 }
 
-fn models() -> Result<&'static (Plan, Plan), BlurError> {
-    static M: OnceLock<Result<(Plan, Plan), String>> = OnceLock::new();
+fn load_text() -> TractResult<Plan> {
+    let fact = f32::fact([1, 3, TEXT_SIZE, TEXT_SIZE]);
+    onnx()
+        .model_for_read(&mut Cursor::new(TEXT_MODEL))?
+        .with_input_fact(0, fact.into())?
+        .into_optimized()?
+        .into_runnable()
+}
+
+fn models() -> Result<&'static (Plan, Plan, Plan), BlurError> {
+    static M: OnceLock<Result<(Plan, Plan, Plan), String>> = OnceLock::new();
     M.get_or_init(|| {
         let f = load(FACE_MODEL).map_err(|e| e.to_string())?;
         let p = load(PLATE_MODEL).map_err(|e| e.to_string())?;
-        Ok((f, p))
+        let t = load_text().map_err(|e| e.to_string())?;
+        Ok((f, p, t))
     })
     .as_ref()
     .map_err(|e| BlurError::Model(e.clone()))
@@ -256,6 +269,103 @@ fn plates(plan: &Plan, img: &RgbImage) -> Result<Vec<Area>, BlurError> {
     Ok(found)
 }
 
+/// PP-OCRv3 text detector (DB): a per-pixel text probability map, turned into boxes
+/// around connected regions, each grown a little as DB's "unclip" step does.
+fn text(plan: &Plan, img: &RgbImage) -> Result<Vec<Area>, BlurError> {
+    const S: usize = TEXT_SIZE;
+    const MEAN: [f32; 3] = [123.675, 116.28, 103.53];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let scale = S as f32 / img.width().max(img.height()) as f32;
+    let (w, h) = (
+        ((img.width() as f32 * scale) as usize).clamp(1, S),
+        ((img.height() as f32 * scale) as usize).clamp(1, S),
+    );
+    let small = image::imageops::resize(
+        img,
+        w as u32,
+        h as u32,
+        image::imageops::FilterType::Triangle,
+    );
+    // BGR, normalised channel by channel as the reference pipeline does; padding stays 0.
+    let mut data = vec![0f32; 3 * S * S];
+    for (x, y, p) in small.enumerate_pixels() {
+        let i = y as usize * S + x as usize;
+        for (c, v) in [p[2], p[1], p[0]].into_iter().enumerate() {
+            data[c * S * S + i] = (v as f32 - MEAN[c]) / (255.0 * STD[c]);
+        }
+    }
+    let input =
+        Tensor::from_shape(&[1, 3, S, S], &data).map_err(|e| BlurError::Model(e.to_string()))?;
+    let out = plan
+        .run(tvec!(input.into_tvalue()))
+        .map_err(|e| BlurError::Model(e.to_string()))?;
+    let prob = out_f32(&out[0])?;
+    if prob.len() < S * S {
+        return Err(BlurError::Model("unexpected text map size".into()));
+    }
+
+    let mut seen = vec![false; S * S];
+    let mut stack = Vec::new();
+    let mut found = Vec::new();
+    for start in 0..S * S {
+        let (sx, sy) = (start % S, start / S);
+        if seen[start] || sx >= w || sy >= h || prob[start] <= 0.3 {
+            continue;
+        }
+        // One region: bounding box, size and mean probability.
+        let (mut x0, mut y0, mut x1, mut y1) = (sx, sy, sx, sy);
+        let (mut n, mut sum) = (0usize, 0f32);
+        seen[start] = true;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % S, i / S);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            n += 1;
+            sum += prob[i];
+            let mut push = |j: usize| {
+                if !seen[j] && prob[j] > 0.3 && j % S < w && j / S < h {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                push(i - 1);
+            }
+            if x + 1 < S {
+                push(i + 1);
+            }
+            if y > 0 {
+                push(i - S);
+            }
+            if y + 1 < S {
+                push(i + S);
+            }
+        }
+        let score = sum / n as f32;
+        let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+        if n < 8 || score < 0.5 || bw.min(bh) < 3.0 {
+            continue;
+        }
+        // Unclip: grow by area * ratio / perimeter on every side.
+        let d = bw * bh * 1.5 / (2.0 * (bw + bh));
+        found.push(Area {
+            x: (x0 as f32 - d) / scale,
+            y: (y0 as f32 - d) / scale,
+            w: (bw + 2.0 * d) / scale,
+            h: (bh + 2.0 * d) / scale,
+            kind: Kind::Text,
+            score,
+        });
+        if found.len() >= 300 {
+            break;
+        }
+    }
+    Ok(found)
+}
+
 fn plate_priors(w: usize, h: usize) -> Vec<[f32; 4]> {
     let min_sizes: [&[f32]; 4] = [
         &[10.0, 16.0, 24.0],
@@ -326,6 +436,7 @@ fn plausible(a: &Area, width: u32, height: u32) -> bool {
     match a.kind {
         Kind::Plate => (1.3..=8.0).contains(&(a.w / a.h)) && share < 0.15,
         Kind::Face => (0.4..=2.5).contains(&(a.w / a.h)) && share < 0.6,
+        Kind::Text => share < 0.5,
     }
 }
 
@@ -352,7 +463,7 @@ pub fn detect_with_preview(d: &[u8], max: u32) -> Result<(Detection, Vec<u8>), B
 
 fn detect_in(img: &DynamicImage) -> Result<Detection, BlurError> {
     let (width, height) = img.dimensions();
-    let (fm, pm) = models()?;
+    let (fm, pm, tm) = models()?;
     let work = if width.max(height) > WORK_MAX {
         img.thumbnail(WORK_MAX, WORK_MAX)
     } else {
@@ -381,7 +492,31 @@ fn detect_in(img: &DynamicImage) -> Result<Detection, BlurError> {
             all.push(a);
         }
     }
-    let areas = nms(all)
+    // Text: once, on the whole photo (the detector works at line level).
+    for mut a in text(tm, &work)? {
+        a.x *= back;
+        a.y *= back;
+        a.w *= back;
+        a.h *= back;
+        all.push(a);
+    }
+    let kept = nms(all);
+    // A plate is also text: keep it once, as the plate.
+    let covered = |t: &Area| {
+        kept.iter().any(|o| {
+            o.kind != Kind::Text && {
+                let ix = (t.x + t.w).min(o.x + o.w) - t.x.max(o.x);
+                let iy = (t.y + t.h).min(o.y + o.h) - t.y.max(o.y);
+                ix > 0.0 && iy > 0.0 && ix * iy > 0.5 * t.w * t.h
+            }
+        })
+    };
+    let kept: Vec<Area> = kept
+        .iter()
+        .filter(|a| a.kind != Kind::Text || !covered(a))
+        .copied()
+        .collect();
+    let areas = kept
         .into_iter()
         .filter(|a| a.w >= 4.0 && a.h >= 4.0)
         .filter(|a| plausible(a, width, height))
@@ -407,7 +542,11 @@ pub fn blur(d: &[u8], areas: &[Area]) -> Result<Vec<u8>, BlurError> {
     let (iw, ih) = img.dimensions();
     for a in areas.iter().take(500) {
         // A margin around the box, so hair, ears and plate frames are covered too.
-        let m = if a.kind == Kind::Face { 0.15 } else { 0.08 };
+        let m = match a.kind {
+            Kind::Face => 0.15,
+            Kind::Plate => 0.08,
+            Kind::Text => 0.04,
+        };
         let x0 = (a.x - a.w * m).max(0.0) as u32;
         let y0 = (a.y - a.h * m).max(0.0) as u32;
         let x1 = ((a.x + a.w * (1.0 + m)).max(0.0) as u32).min(iw);
@@ -424,7 +563,8 @@ pub fn blur(d: &[u8], areas: &[Area]) -> Result<Vec<u8>, BlurError> {
                 y1,
                 ((x1 - x0).max(y1 - y0) / 6).max(4),
             ),
-            Kind::Plate => fill(&mut img, x0, y0, x1, y1),
+            // Pixelated text can sometimes be read back, so text gets one flat colour.
+            Kind::Plate | Kind::Text => fill(&mut img, x0, y0, x1, y1),
         }
     }
     let mut out = Vec::new();

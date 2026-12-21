@@ -249,7 +249,8 @@ def main():
         time.sleep(1.5)
         ActionChains(d).key_down(Keys.SHIFT).send_keys(Keys.TAB).key_up(Keys.SHIFT).perform()
         press(d, Keys.ENTER, wait=0.2)  # "Hide faces and plates"
-        press(d, Keys.SPACE, Keys.TAB, Keys.TAB, wait=4)  # untick "Face 1", go to "Blur and upload"
+        # Untick "Face 1"; past "Face 2" and "Text" (unticked by default) to "Blur and upload".
+        press(d, Keys.SPACE, Keys.TAB, Keys.TAB, Keys.TAB, wait=4)
         press(d, Keys.ENTER, wait=0.3)
         r = received(d, 1, timeout=15)
         ok = len(r) == 1 and r[0]["sha"] not in (sha((ROOT / people).read_bytes()), clean_sha(ROOT / people))
@@ -338,6 +339,13 @@ def main():
         check("panel shows where a photo was taken",
               "Taken near Zürich" in text and d.execute_script("return panelHas('.where svg path')"), text)
         press(d, Keys.ESCAPE, wait=0)
+
+        # Popup: the files of the page, with score, findings and the map.
+        d.get(f"{BASE}/e2e/popup-harness.html?files=/samples/jpeg/gps.jpg,/samples/office/review.docx")
+        n = d.execute_async_script("popupReady.then(arguments[0])")
+        text = d.execute_script("return document.body.innerText")
+        check("popup lists files with score and place",
+              n == 2 and "Personal data" in text and "Taken near" in text and "Blurred copy uploaded" in text, text[:300])
 
         harness()
         d.execute_script("pasteFile(arguments[0], true)", "/" + full)

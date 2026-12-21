@@ -107,3 +107,15 @@ Format detection by magic bytes, not by the MIME type the page reports.
 
 Exact crates, data sources (with licences recorded in `data/README.md`), the blur model
 (must be permissively licensed and bundled), and UI details within the existing popup style.
+
+## Blur (added after the first build)
+
+- Models, bundled and run with tract in the worker: YuNet (faces), LPD-YuNet (plates), PP-OCRv3 detection (text; finds text, doesn't read it).
+- Faces and plates: whole photo plus four overlapping tiles at most 1600 px. Text: once, on the whole photo at 736 px.
+- Faces get a mosaic; plates and text get one flat colour, because pixelated text can be read back.
+- Faces and plates start ticked. Text starts unticked (photos are full of harmless signs and logos) with one checkbox for all of it; single boxes toggle on the preview, which shows the result.
+- The blurred file is re-encoded without metadata, upright.
+
+## Look
+
+Ink-and-paper neutrals; colour only for the scores (tinted pills, no stripes); dark mode from the system. The mark is a 3x3 mosaic going from blurred to sharp.
