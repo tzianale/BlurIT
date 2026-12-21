@@ -4,6 +4,7 @@
 //! bytes, never by the name or MIME type a page reports.
 
 pub mod exif;
+pub mod geo;
 pub mod heif;
 pub mod iptc;
 pub mod jpeg;

@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SECS=${1:-300}
+# libFuzzer needs a C++ compiler; fall back to clang++ if there is no c++.
+command -v c++ >/dev/null || export CXX=${CXX:-$(command -v clang++)} CC=${CC:-$(command -v clang)}
 JOBS=$(( $(nproc) / 2 ))
 for t in analyze clean; do
   mkdir -p fuzz/corpus/$t

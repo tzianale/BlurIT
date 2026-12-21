@@ -325,3 +325,37 @@ fn pdf_hidden_text_is_removed_and_visible_text_kept() {
         "{content}"
     );
 }
+
+/// A GPS directory pointer stored with the IFD type (13) is followed by both the
+/// analyzer and the cleaner.
+#[test]
+fn tiff_ifd_type_pointer_is_cleaned() {
+    let mut d: Vec<u8> = b"MM\0\x2a\0\0\0\x08".to_vec();
+    // IFD0 at 8: one entry, GPS pointer (34853) of type 13 -> 26.
+    d.extend_from_slice(&1u16.to_be_bytes());
+    d.extend_from_slice(&34853u16.to_be_bytes());
+    d.extend_from_slice(&13u16.to_be_bytes());
+    d.extend_from_slice(&1u32.to_be_bytes());
+    d.extend_from_slice(&26u32.to_be_bytes());
+    d.extend_from_slice(&0u32.to_be_bytes());
+    // GPS IFD at 26: latitude (rationals at 44) and ref.
+    assert_eq!(d.len(), 26);
+    d.extend_from_slice(&1u16.to_be_bytes());
+    d.extend_from_slice(&2u16.to_be_bytes());
+    d.extend_from_slice(&5u16.to_be_bytes());
+    d.extend_from_slice(&3u32.to_be_bytes());
+    d.extend_from_slice(&44u32.to_be_bytes());
+    d.extend_from_slice(&0u32.to_be_bytes());
+    assert_eq!(d.len(), 44);
+    for v in [47u32, 1, 22, 1, 18, 1] {
+        d.extend_from_slice(&v.to_be_bytes());
+    }
+    assert!(labels_of(&d).iter().any(|l| l == "GPS position"));
+    let c = clean(&d).unwrap();
+    assert!(labels_of(&c).is_empty(), "{:?}", labels_of(&c));
+    assert!(c[26..].iter().all(|&b| b == 0), "GPS directory not wiped");
+}
+
+fn labels_of(d: &[u8]) -> Vec<String> {
+    analyze(d).findings.into_iter().map(|f| f.label).collect()
+}

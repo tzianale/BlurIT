@@ -120,11 +120,14 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     let t = Tiff { d, le };
     let mut off = t.u32(4).ok_or(CleanError::Damaged)? as usize;
     let mut seen = Vec::new();
+    // One visited set and budget for every directory wiped in this file.
+    let mut wiped: std::collections::HashSet<usize> = std::collections::HashSet::new();
     while off != 0 {
         if seen.contains(&off) || seen.len() >= MAX_IFDS {
             break;
         }
         seen.push(off);
+        wiped.insert(off);
         let entries = raw_entries(&t, off).ok_or(CleanError::Damaged)?;
         let next = t.u32(off + 2 + entries.len() * 12).unwrap_or(0);
         let old_jpeg = entries
@@ -139,7 +142,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
             }
             if is_ifd_pointer(e.tag, e.typ) {
                 for sub in values_u32(&t, e) {
-                    wipe_ifd(&t, &mut out, sub as usize, 0, &mut seen.clone());
+                    wipe_ifd(&t, &mut out, sub as usize, 0, &mut wiped);
                 }
             }
             if e.tag == 513 {
@@ -178,11 +181,16 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
 
 /// Zero a directory that is being dropped: its values, any image data it points to
 /// (previews), and the directories it points to.
-fn wipe_ifd(t: &Tiff, out: &mut [u8], off: usize, depth: usize, seen: &mut Vec<usize>) {
-    if depth > 8 || off == 0 || seen.contains(&off) || seen.len() > 256 {
+fn wipe_ifd(
+    t: &Tiff,
+    out: &mut [u8],
+    off: usize,
+    depth: usize,
+    seen: &mut std::collections::HashSet<usize>,
+) {
+    if depth > 8 || off == 0 || seen.len() > 256 || !seen.insert(off) {
         return;
     }
-    seen.push(off);
     let Some(entries) = raw_entries(t, off) else {
         return;
     };
