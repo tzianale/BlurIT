@@ -3,6 +3,7 @@
 //! Pure functions over bytes: no I/O, no network. Formats are detected by their magic
 //! bytes, never by the name or MIME type a page reports.
 
+pub mod blur;
 pub mod exif;
 pub mod geo;
 pub mod heif;

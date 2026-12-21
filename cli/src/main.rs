@@ -13,8 +13,9 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("clean") => clean_cmd(&args[1..]),
+        Some("faces") => faces_cmd(&args[1..]),
         _ => {
-            eprintln!("usage: blurit check [--json] FILE...\n       blurit clean FILE [-o OUT]");
+            eprintln!("usage: blurit check [--json] FILE...\n       blurit clean FILE [-o OUT]\n       blurit faces FILE [-o OUT]   (find faces and plates; with -o, write them hidden)");
             ExitCode::from(2)
         }
     }
@@ -115,4 +116,60 @@ fn default_out(p: &Path) -> PathBuf {
         None => format!("{stem}.clean"),
     };
     p.with_file_name(name)
+}
+
+fn faces_cmd(args: &[String]) -> ExitCode {
+    let Some(input) = args.first() else {
+        eprintln!("usage: blurit faces FILE [-o OUT]");
+        return ExitCode::from(2);
+    };
+    let data = match std::fs::read(input) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{input}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let t = std::time::Instant::now();
+    let det = match blurit_core::blur::detect(&data) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{input}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    println!(
+        "{input}: {}x{}, {} found in {} ms",
+        det.width,
+        det.height,
+        det.areas.len(),
+        t.elapsed().as_millis()
+    );
+    for a in &det.areas {
+        println!(
+            "  {:?} {:.0},{:.0} {:.0}x{:.0} score {:.2}",
+            a.kind, a.x, a.y, a.w, a.h, a.score
+        );
+    }
+    if let Some(i) = args.iter().position(|a| a == "-o") {
+        let Some(out) = args.get(i + 1) else {
+            eprintln!("-o needs a file name");
+            return ExitCode::from(2);
+        };
+        let t = std::time::Instant::now();
+        match blurit_core::blur::blur(&data, &det.areas) {
+            Ok(b) => {
+                if let Err(e) = std::fs::write(out, b) {
+                    eprintln!("{out}: {e}");
+                    return ExitCode::from(2);
+                }
+                println!("{out} ({} ms)", t.elapsed().as_millis());
+            }
+            Err(e) => {
+                eprintln!("{input}: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
