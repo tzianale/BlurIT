@@ -11,12 +11,14 @@
   <script>
     // Records every file the page receives, with a SHA-256 of its bytes.
     window.received = [];
+    window.receivedFiles = [];
     async function record(via, files) {
       for (const f of files) {
         const buf = await f.arrayBuffer();
         const hash = await crypto.subtle.digest("SHA-256", buf);
         const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
         window.received.push({ via, name: f.name, size: f.size, sha: hex });
+        window.receivedFiles.push(f);
         document.getElementById("log").textContent = JSON.stringify(window.received, null, 1);
       }
     }

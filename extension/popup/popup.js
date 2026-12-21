@@ -11,6 +11,8 @@ const OUTCOME_TEXT = {
   cancelled: "Upload cancelled",
   checking: "Waiting for your choice",
   "downloaded clean copy": "Clean copy downloaded",
+  blurred: "Blurred copy uploaded",
+  "downloaded blurred copy": "Blurred copy downloaded",
   "nothing found": "",
 };
 

@@ -319,6 +319,25 @@ fn plausible(a: &Area, width: u32, height: u32) -> bool {
 /// Faces and plates in the photo, in displayed-image pixels.
 pub fn detect(d: &[u8]) -> Result<Detection, BlurError> {
     let (img, _) = decode(d)?;
+    detect_in(&img)
+}
+
+/// Like `detect`, plus a small upright JPEG of the photo (longest side `max`) to show
+/// the boxes on. The preview has no metadata.
+pub fn detect_with_preview(d: &[u8], max: u32) -> Result<(Detection, Vec<u8>), BlurError> {
+    let (img, _) = decode(d)?;
+    let det = detect_in(&img)?;
+    let small = img
+        .thumbnail(max.clamp(64, 2048), max.clamp(64, 2048))
+        .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&small)
+        .map_err(|e| BlurError::Model(e.to_string()))?;
+    Ok((det, out))
+}
+
+fn detect_in(img: &DynamicImage) -> Result<Detection, BlurError> {
     let (width, height) = img.dimensions();
     let (fm, pm) = models()?;
     let work = if width.max(height) > WORK_MAX {

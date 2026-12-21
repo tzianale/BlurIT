@@ -38,7 +38,7 @@ function restartWorker() {
   waiting.clear();
 }
 
-function runCore(bytes, checkOnly) {
+function runCore(bytes, checkOnly, extra = {}) {
   if (!worker) startWorker();
   const id = nextId++;
   return new Promise((resolve) => {
@@ -48,7 +48,7 @@ function runCore(bytes, checkOnly) {
       restartWorker();
     }, TIMEOUT);
     waiting.set(id, { resolve, timer });
-    worker.postMessage({ id, bytes, check_only: checkOnly }, [bytes.buffer]);
+    worker.postMessage({ id, bytes, check_only: checkOnly, ...extra }, [bytes.buffer]);
   });
 }
 
@@ -70,6 +70,30 @@ async function inspect(file) {
   // A fresh timestamp: the original's "last modified" date is metadata too.
   const clean = res.clean ? new File([res.clean], file.name, { type: file.type, lastModified: Date.now() }) : null;
   return { name: file.name, size: file.size, type: file.type, report, clean, error, remaining: res.remaining || [] };
+}
+
+// ---------- Face and plate blur (JPEG and PNG photos) ----------
+
+const MAX_BLUR = 60 * 1024 * 1024;
+const PREVIEW = 640;
+
+async function detectFaces(file) {
+  if (file.size > MAX_BLUR) return { ok: false, error: "This photo is too large to blur here." };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const t = performance.now();
+  const res = await runCore(bytes, false, { op: "detect", previewMax: PREVIEW });
+  if (res.ok) res.ms = Math.round(performance.now() - t);
+  return res;
+}
+
+async function blurFile(file, areas) {
+  if (file.size > MAX_BLUR) return { ok: false, error: "This photo is too large to blur here." };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const res = await runCore(bytes, false, { op: "blur", areas });
+  if (!res.ok) return res;
+  // Re-encoded without metadata; a fresh timestamp, like a clean copy.
+  const type = file.type === "image/png" ? "image/png" : "image/jpeg";
+  return { ok: true, file: new File([res.bytes], file.name, { type, lastModified: Date.now() }) };
 }
 
 function record(tabId, entries) {
@@ -124,6 +148,10 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       }
       return Promise.resolve(true);
     }
+    case "detect":
+      return detectFaces(msg.file);
+    case "blur":
+      return blurFile(msg.file, msg.areas);
     case "tabFiles":
       return Promise.resolve(tabs.get(msg.tabId) || []);
     case "clearTab":

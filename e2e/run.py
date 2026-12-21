@@ -6,6 +6,7 @@ for each choice in the panel and each site rule. Run scripts/build.sh first.
 
     python3 e2e/run.py
 """
+import base64
 import functools
 import os
 import hashlib
@@ -104,6 +105,59 @@ def set_rule(d, rule):
     d.switch_to.window(main_handle)
 
 
+def extension_page(d, script, *args):
+    """Runs an async script in an extension page (opened via Firefox's chrome context)."""
+    url = f"moz-extension://{UUID}/popup/popup.html"
+    before = set(d.window_handles)
+    with d.context(d.CONTEXT_CHROME):
+        d.execute_script(
+            "gBrowser.selectedTab = gBrowser.addTab(arguments[0], "
+            "{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});",
+            url,
+        )
+    time.sleep(0.5)
+    main_handle = d.current_window_handle
+    d.switch_to.window((set(d.window_handles) - before).pop())
+    try:
+        return d.execute_async_script(script, *args)
+    finally:
+        d.close()
+        d.switch_to.window(main_handle)
+
+
+def received_bytes(d, i):
+    b64 = d.execute_async_script(
+        "const [i, done] = arguments; const r = new FileReader();"
+        "r.onload = () => done(r.result.split(',')[1]); r.readAsDataURL(window.receivedFiles[i]);",
+        i,
+    )
+    return base64.b64decode(b64)
+
+
+def cli(*args):
+    return subprocess.run([CLI, *map(str, args)], capture_output=True, text=True)
+
+
+# Detection and blur on a full-size phone photo, in the extension's own worker.
+WORKER_TIMING = """
+const [b64, done] = arguments;
+const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const w = new Worker("/worker.js");
+const run = (msg, transfer) => new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.postMessage(msg, transfer); });
+(async () => {
+  await run({ id: 0, bytes: new Uint8Array([0]) }, []);  // load the core first
+  let t = performance.now();
+  const det = await run({ id: 1, op: "detect", bytes: bytes.slice(), previewMax: 640 }, []);
+  const detectMs = performance.now() - t;
+  t = performance.now();
+  const bl = await run({ id: 2, op: "blur", bytes, areas: det.areas || [] }, []);
+  const blurMs = performance.now() - t;
+  w.terminate();
+  done({ ok: det.ok && bl.ok, found: (det.areas || []).length, detectMs, blurMs, error: det.error || bl.error });
+})();
+"""
+
+
 def main():
     os.environ["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"  # test-only: lets the driver open extension pages
     subprocess.run(["cargo", "build", "-q", "--release", "-p", "blurit-cli"], cwd=ROOT, check=True)
@@ -179,6 +233,34 @@ def main():
         press(d, Keys.ENTER)
         r = received(d, 1)
         check("drop, ask, clean copy", len(r) == 1 and r[0]["sha"] == clean and r[0]["via"] == "drop", r)
+
+        # Face and plate blur: find, untick one face, blur and upload.
+        with tempfile.TemporaryDirectory() as t:
+            big = Path(t) / "phone.jpg"
+            subprocess.run(["magick", ROOT / "samples/blur/people.jpg", "-resize", "4032x3024!", big], check=True)
+            res = extension_page(d, WORKER_TIMING, base64.b64encode(big.read_bytes()).decode())
+        print(f"     4032x3024 photo: detect {res['detectMs']:.0f} ms, blur {res['blurMs']:.0f} ms")
+        check("blur, 4032x3024 photo detected and blurred in under 3 s",
+              res["ok"] and res["found"] >= 2 and res["detectMs"] + res["blurMs"] < 3000, res)
+
+        people = "samples/blur/people.jpg"
+        open_page(d)
+        pick(d, people)
+        time.sleep(1.5)
+        ActionChains(d).key_down(Keys.SHIFT).send_keys(Keys.TAB).key_up(Keys.SHIFT).perform()
+        press(d, Keys.ENTER, wait=0.2)  # "Hide faces and plates"
+        press(d, Keys.SPACE, Keys.TAB, Keys.TAB, wait=4)  # untick "Face 1", go to "Blur and upload"
+        press(d, Keys.ENTER, wait=0.3)
+        r = received(d, 1, timeout=15)
+        ok = len(r) == 1 and r[0]["sha"] not in (sha((ROOT / people).read_bytes()), clean_sha(ROOT / people))
+        check("picker, blur and upload", ok, r)
+        if ok:
+            with tempfile.TemporaryDirectory() as t:
+                out = Path(t) / "blurred.jpg"
+                out.write_bytes(received_bytes(d, 0))
+                left = cli("faces", out).stdout
+                check("blurred upload keeps only the unticked face", left.count("Face ") == 1, left)
+                check("blurred upload has no metadata", cli("check", out).returncode == 0, cli("check", out).stdout)
 
         # Always clean: no panel.
         set_rule(d, "clean")

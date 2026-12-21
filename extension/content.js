@@ -105,7 +105,7 @@
     const outcomes = results.map((r, i) => [
       r.name,
       choice.cancel ? "cancelled" : choice.outcome === "nothing found" ? "nothing found"
-        : choice.files[i] === files[i] ? "original" : "clean",
+        : choice.files[i] === files[i] ? "original" : choice.files[i] === r.clean ? "clean" : "blurred",
     ]);
     browser.runtime.sendMessage({ type: "outcome", outcomes }).catch(() => {});
     if (choice.files) choice.files = await Promise.all(choice.files.map((f, i) => forPage(f, files[i])));
@@ -371,48 +371,192 @@
           const left = [...new Set(res.remaining.map((f) => `${f.label}: ${f.value}`))].join("; ");
           card.append(el("p", "warn", `The clean copy still has: ${left}. Remove it in the app that made the file.`));
         }
+        if (BLURRABLE.has(res.report.format) && (res.size || 0) <= 60 * 1024 * 1024) {
+          card.append(blurOffer(files[results.indexOf(res)], (plan) => {
+            plans.set(results.indexOf(res), plan);
+            renderActions();
+          }));
+        }
         box.append(card);
       }
 
+      // Faces and plates the user chose to hide, per file: index -> { areas, on[] }.
+      const plans = new Map();
+      const toBlur = () => [...plans].filter(([, p]) => p.on.some(Boolean));
       const actions = el("div", "actions");
       const done = (choice) => { box.remove(); resolve(choice); };
-      if (opts.paste) {
-        const cleanable = results.filter((x) => x.clean);
-        if (cleanable.length) {
-          const dl = el("button", "primary", "Download clean copy");
-          dl.onclick = () => {
-            cleanable.forEach((x) => download(x.clean));
-            toast("Saved. Upload the clean copy from your downloads instead.");
-            done({ outcome: "downloaded clean copy" });
-          };
-          actions.append(dl);
+      let busy = false;
+
+      // Clean copies, with the chosen photos blurred instead (they're re-encoded
+      // without metadata too). Returns null if blurring failed.
+      async function finalFiles() {
+        const out = results.map((x, i) => x.clean || files[i]);
+        for (const [i, p] of toBlur()) {
+          const areas = p.areas.filter((_, k) => p.on[k]);
+          let res;
+          try {
+            res = await withTimeout(browser.runtime.sendMessage({ type: "blur", file: files[i], areas }), 60000);
+          } catch (e) {
+            res = { ok: false, error: "it took too long" };
+          }
+          if (!res.ok) {
+            toast(`${files[i].name}: couldn't blur, because ${res.error}`);
+            return null;
+          }
+          out[i] = res.file;
         }
-        const orig = el("button", cleanable.length ? "secondary" : "primary", "Paste original");
-        orig.onclick = () => {
-          allowBypass("paste", files);
-          toast("Paste again to upload the original.");
-          done({ outcome: "original" });
-        };
-        const cancel = el("button", "link", "Cancel");
-        cancel.onclick = () => done({ outcome: "cancelled" });
-        actions.append(orig, cancel);
-      } else {
-        const anyClean = results.some((x) => x.clean);
-        if (anyClean) {
-          const clean = el("button", "primary", "Upload clean copy");
-          clean.onclick = () => done({ files: results.map((x, i) => x.clean || files[i]), outcome: "clean" });
-          actions.append(clean);
-        }
-        const orig = el("button", anyClean ? "secondary" : "primary", "Upload original");
-        orig.onclick = () => done({ files, outcome: "original" });
-        const cancel = el("button", "link", "Cancel");
-        cancel.onclick = () => done({ cancel: true });
-        actions.append(orig, cancel);
+        return out;
       }
+      function working(btn, text) {
+        busy = true;
+        btn.disabled = true;
+        btn.textContent = text;
+      }
+
+      function renderActions() {
+        if (busy) return;
+        actions.replaceChildren();
+        const blurring = toBlur().length > 0;
+        if (opts.paste) {
+          const cleanable = results.filter((x) => x.clean);
+          if (cleanable.length || blurring) {
+            const dl = el("button", "primary", blurring ? "Download blurred copy" : "Download clean copy");
+            dl.onclick = async () => {
+              working(dl, blurring ? "Blurring…" : "Saving…");
+              const out = await finalFiles();
+              busy = false;
+              if (!out) return renderActions();
+              out.forEach((f, i) => { if (f !== files[i]) download(f); });
+              toast("Saved. Upload the copy from your downloads instead.");
+              done({ outcome: blurring ? "downloaded blurred copy" : "downloaded clean copy" });
+            };
+            actions.append(dl);
+          }
+          const orig = el("button", cleanable.length || blurring ? "secondary" : "primary", "Paste original");
+          orig.onclick = () => {
+            allowBypass("paste", files);
+            toast("Paste again to upload the original.");
+            done({ outcome: "original" });
+          };
+          const cancel = el("button", "link", "Cancel");
+          cancel.onclick = () => done({ outcome: "cancelled" });
+          actions.append(orig, cancel);
+        } else {
+          const anyClean = results.some((x) => x.clean);
+          if (anyClean || blurring) {
+            const clean = el("button", "primary", blurring ? "Blur and upload" : "Upload clean copy");
+            clean.onclick = async () => {
+              working(clean, blurring ? "Blurring…" : "Uploading…");
+              const out = await finalFiles();
+              busy = false;
+              if (!out) return renderActions();
+              done({ files: out, outcome: blurring ? "blurred" : "clean" });
+            };
+            actions.append(clean);
+          }
+          const orig = el("button", anyClean || blurring ? "secondary" : "primary", "Upload original");
+          orig.onclick = () => done({ files, outcome: "original" });
+          const cancel = el("button", "link", "Cancel");
+          cancel.onclick = () => done({ cancel: true });
+          actions.append(orig, cancel);
+        }
+      }
+      renderActions();
       box.append(actions);
       r.append(box);
-      box.querySelector("button")?.focus();
+      box.querySelector(".actions button")?.focus();
     });
+  }
+
+  // ---------- Face and plate blur ----------
+
+  const BLURRABLE = new Set(["JPEG", "PNG"]);
+
+  // A button that finds faces and plates, then shows them on a preview where each one
+  // can be unticked. Calls onPlan({ areas, on }) whenever the selection changes.
+  function blurOffer(file, onPlan) {
+    const wrap = el("div", "blur");
+    const btn = el("button", "secondary small", "Hide faces and plates");
+    wrap.append(btn);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = "Looking for faces and plates…";
+      let res;
+      try {
+        res = await withTimeout(browser.runtime.sendMessage({ type: "detect", file }), 60000);
+      } catch (e) {
+        res = { ok: false, error: "it took too long" };
+      }
+      btn.remove();
+      const focusActions = () => wrap.closest(".panel")?.querySelector(".actions button")?.focus();
+      if (!res.ok) {
+        wrap.append(el("p", "warn", `Can't look for faces: ${res.error}`));
+        return focusActions();
+      }
+      if (!res.areas.length) {
+        wrap.append(el("p", "hint", "No faces or plates found."));
+        return focusActions();
+      }
+      await showAreas(wrap, res, onPlan);
+    };
+    return wrap;
+  }
+
+  async function showAreas(wrap, res, onPlan) {
+    const on = res.areas.map(() => true);
+    const plan = { areas: res.areas, on };
+    const bmp = await createImageBitmap(new Blob([res.preview], { type: "image/jpeg" }));
+    const scale = bmp.width / res.width;
+    const canvas = el("canvas", "preview");
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext("2d");
+    const n = { face: 0, plate: 0 };
+    const names = res.areas.map((a) => `${a.kind === "face" ? "Face" : "Plate"} ${++n[a.kind]}`);
+
+    function draw() {
+      ctx.drawImage(bmp, 0, 0);
+      res.areas.forEach((a, k) => {
+        const [x, y, w, h] = [a.x * scale, a.y * scale, a.w * scale, a.h * scale];
+        ctx.lineWidth = 2;
+        ctx.setLineDash(on[k] ? [] : [4, 3]);
+        ctx.strokeStyle = on[k] ? "#e53935" : "#ffffff";
+        if (on[k]) {
+          ctx.fillStyle = "rgba(229,57,53,.28)";
+          ctx.fillRect(x, y, w, h);
+        }
+        ctx.strokeRect(x, y, w, h);
+      });
+    }
+    function toggle(k, value) {
+      on[k] = value;
+      boxes[k].checked = value;
+      draw();
+      onPlan(plan);
+    }
+    canvas.addEventListener("click", (e) => {
+      const r = canvas.getBoundingClientRect();
+      const px = ((e.clientX - r.left) * canvas.width) / r.width / scale;
+      const py = ((e.clientY - r.top) * canvas.height) / r.height / scale;
+      const k = res.areas.findIndex((a) => px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
+      if (k >= 0) toggle(k, !on[k]);
+    });
+
+    const list = el("div", "areas");
+    const boxes = res.areas.map((a, k) => {
+      const label = el("label");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.checked = true;
+      cb.onchange = () => toggle(k, cb.checked);
+      label.append(cb, document.createTextNode(" " + names[k]));
+      list.append(label);
+      return cb;
+    });
+    wrap.append(el("p", "hint", "Ticked areas will be blurred. Click a box to keep it."), canvas, list);
+    draw();
+    onPlan(plan);
+    boxes[0].focus();
   }
 
   const CSS = `
@@ -451,5 +595,12 @@
     .secondary:hover { background: #f0f1f3; }
     .link { background: none; color: #5b6472; padding: 7px 4px; }
     button:focus-visible { outline: 2px solid #3d6cb3; outline-offset: 2px; }
+    button:disabled { opacity: .7; cursor: progress; }
+    .small { padding: 4px 10px; font-size: 12px; }
+    .blur { margin-top: 8px; }
+    .blur .hint { margin: 0 0 6px; }
+    .preview { display: block; width: 100%; height: auto; border-radius: 6px; cursor: pointer; }
+    .areas { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
+    .areas label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
   `;
 })();
