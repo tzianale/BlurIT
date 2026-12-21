@@ -1,0 +1,28 @@
+[package]
+name = "blurit-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+blurit-core = { path = "../core" }
+
+[[bin]]
+name = "analyze"
+path = "fuzz_targets/analyze.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clean"
+path = "fuzz_targets/clean.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

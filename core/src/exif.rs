@@ -58,7 +58,7 @@ pub(crate) struct Entry {
     pub len: usize,
 }
 
-fn type_size(t: u16) -> usize {
+pub(crate) fn type_size(t: u16) -> usize {
     match t {
         1 | 2 | 6 | 7 => 1,
         3 | 8 => 2,

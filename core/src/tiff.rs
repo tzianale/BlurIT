@@ -4,7 +4,7 @@
 //! (an allowlist), and overwrites with zeros the values of every dropped tag, including
 //! whole EXIF and GPS sub-directories. Offsets never move, so the image data is untouched.
 
-use crate::exif::{self, read_ifd, Tiff};
+use crate::exif::{self, Tiff};
 use crate::report::Report;
 use crate::CleanError;
 
@@ -31,13 +31,85 @@ fn is_kept(tag: u16) -> bool {
     matches!(
         tag,
         254..=259 | 262 | 263 | 266 | 273 | 274 | 277..=284 | 286 | 287 | 290..=293 | 296 | 297
-            | 301 | 317..=325 | 332 | 338..=341 | 347 | 512..=521 | 529..=532 | 34675
+            | 301 | 317..=325 | 332 | 338..=341 | 347 | 512 | 515..=521 | 529..=532 | 34675
     )
 }
 
+/// Tags whose values are offsets of other directories.
+fn is_ifd_pointer(tag: u16, typ: u16) -> bool {
+    matches!(tag, 330 | 400 | 34665 | 34853 | 40965) || typ == 13
+}
+
+struct Raw {
+    tag: u16,
+    typ: u16,
+    count: u32,
+    pos: usize,
+    /// Value bytes, clamped to the file.
+    at: usize,
+    len: usize,
+}
+
+fn raw_entries(t: &Tiff, off: usize) -> Option<Vec<Raw>> {
+    let n = t.u16(off)? as usize;
+    if n > 4096 || off + 2 + n * 12 + 4 > t.d.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let pos = off + 2 + i * 12;
+        let tag = t.u16(pos)?;
+        let typ = t.u16(pos + 2)?;
+        let count = t.u32(pos + 4)?;
+        let len = exif::type_size(typ).saturating_mul(count as usize);
+        let at = if len <= 4 {
+            pos + 8
+        } else {
+            t.u32(pos + 8)? as usize
+        };
+        let at = at.min(t.d.len());
+        let len = len.min(t.d.len() - at);
+        out.push(Raw {
+            tag,
+            typ,
+            count,
+            pos,
+            at,
+            len,
+        });
+    }
+    Some(out)
+}
+
+fn values_u32(t: &Tiff, e: &Raw) -> Vec<u32> {
+    let step = match e.typ {
+        3 | 8 => 2,
+        _ => 4,
+    };
+    (0..e.count as usize)
+        .take(1024)
+        .filter_map(|i| {
+            let p = e.at + i * step;
+            if p + step > e.at + e.len {
+                return None;
+            }
+            if step == 2 {
+                t.u16(p).map(|v| v as u32)
+            } else {
+                t.u32(p)
+            }
+        })
+        .collect()
+}
+
+fn zero(out: &mut [u8], at: usize, len: usize) {
+    let end = at.saturating_add(len).min(out.len());
+    if at < end {
+        out[at..end].fill(0);
+    }
+}
+
 const EXIF_IFD: u16 = 34665;
-const GPS_IFD: u16 = 34853;
-const INTEROP_IFD: u16 = 40965;
 
 pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     if !is_tiff(d) {
@@ -53,31 +125,39 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
             break;
         }
         seen.push(off);
-        let (entries, next) = read_ifd(&t, off).ok_or(CleanError::Damaged)?;
-        let raw_count = t.u16(off).ok_or(CleanError::Damaged)? as usize;
+        let entries = raw_entries(&t, off).ok_or(CleanError::Damaged)?;
+        let next = t.u32(off + 2 + entries.len() * 12).unwrap_or(0);
+        let old_jpeg = entries
+            .iter()
+            .any(|e| e.tag == 259 && values_u32(&t, e).first() == Some(&6));
         let mut kept: Vec<[u8; 12]> = Vec::new();
         for e in &entries {
-            let pos = entry_pos(&t, off, raw_count, e.tag).ok_or(CleanError::Damaged)?;
-            if is_kept(e.tag) {
-                let mut raw = [0u8; 12];
-                raw.copy_from_slice(&d[pos..pos + 12]);
-                kept.push(raw);
+            // 513/514 point at a JPEG: the image itself for old-style JPEG TIFFs, else a thumbnail.
+            if is_kept(e.tag) || (old_jpeg && matches!(e.tag, 513 | 514)) {
+                kept.push(d[e.pos..e.pos + 12].try_into().unwrap());
                 continue;
             }
-            if matches!(e.tag, EXIF_IFD | GPS_IFD | INTEROP_IFD) {
-                if let Some(sub) = t.u32(e.at) {
-                    wipe_ifd(&t, &mut out, sub as usize, 0);
+            if is_ifd_pointer(e.tag, e.typ) {
+                for sub in values_u32(&t, e) {
+                    wipe_ifd(&t, &mut out, sub as usize, 0, &mut seen.clone());
+                }
+            }
+            if e.tag == 513 {
+                let len = entries
+                    .iter()
+                    .find(|x| x.tag == 514)
+                    .and_then(|x| values_u32(&t, x).first().copied())
+                    .unwrap_or(0);
+                if let Some(&start) = values_u32(&t, e).first() {
+                    zero(&mut out, start as usize, len as usize);
                 }
             }
             if e.len > 4 {
-                out[e.at..e.at + e.len].fill(0);
+                zero(&mut out, e.at, e.len);
             }
         }
         // Rewrite the directory: kept entries, the next-IFD pointer, zeros after.
-        let end = off + 2 + raw_count * 12 + 4;
-        if end > out.len() {
-            return Err(CleanError::Damaged);
-        }
+        let end = off + 2 + entries.len() * 12 + 4;
         let n = kept.len() as u16;
         out[off..off + 2].copy_from_slice(&if le { n.to_le_bytes() } else { n.to_be_bytes() });
         let mut p = off + 2;
@@ -96,32 +176,41 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     Ok(out)
 }
 
-/// Byte position of the entry with `tag` in the IFD at `off`.
-fn entry_pos(t: &Tiff, off: usize, count: usize, tag: u16) -> Option<usize> {
-    (0..count)
-        .map(|i| off + 2 + i * 12)
-        .find(|&p| t.u16(p) == Some(tag))
-}
-
-/// Zero a sub-IFD, its out-of-line values, and any sub-IFDs it points to.
-fn wipe_ifd(t: &Tiff, out: &mut [u8], off: usize, depth: usize) {
-    if depth > 4 || off == 0 {
+/// Zero a directory that is being dropped: its values, any image data it points to
+/// (previews), and the directories it points to.
+fn wipe_ifd(t: &Tiff, out: &mut [u8], off: usize, depth: usize, seen: &mut Vec<usize>) {
+    if depth > 8 || off == 0 || seen.contains(&off) || seen.len() > 256 {
         return;
     }
-    let Some((entries, _)) = read_ifd(t, off) else {
+    seen.push(off);
+    let Some(entries) = raw_entries(t, off) else {
         return;
     };
-    let Some(count) = t.u16(off) else { return };
+    let get = |tag: u16| {
+        entries
+            .iter()
+            .find(|e| e.tag == tag)
+            .map(|e| values_u32(t, e))
+            .unwrap_or_default()
+    };
+    for (offs, lens) in [
+        (get(273), get(279)),
+        (get(324), get(325)),
+        (get(513), get(514)),
+    ] {
+        for (o, l) in offs.iter().zip(lens.iter()) {
+            zero(out, *o as usize, *l as usize);
+        }
+    }
     for e in &entries {
-        if matches!(e.tag, EXIF_IFD | GPS_IFD | INTEROP_IFD) {
-            if let Some(sub) = t.u32(e.at) {
-                wipe_ifd(t, out, sub as usize, depth + 1);
+        if is_ifd_pointer(e.tag, e.typ) || e.tag == EXIF_IFD {
+            for sub in values_u32(t, e) {
+                wipe_ifd(t, out, sub as usize, depth + 1, seen);
             }
         }
         if e.len > 4 {
-            out[e.at..e.at + e.len].fill(0);
+            zero(out, e.at, e.len);
         }
     }
-    let end = (off + 2 + count as usize * 12 + 4).min(out.len());
-    out[off..end].fill(0);
+    zero(out, off, 2 + entries.len() * 12 + 4);
 }
