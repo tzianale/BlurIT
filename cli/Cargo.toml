@@ -1,0 +1,10 @@
+[package]
+name="blurit-cli"
+version.workspace=true
+edition.workspace=true
+[[bin]]
+name="blurit"
+path="src/main.rs"
+[dependencies]
+blurit-core={path="../core"}
+serde_json="1"
