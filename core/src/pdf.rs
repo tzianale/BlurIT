@@ -73,6 +73,16 @@ fn is_annot(dict: &Dictionary) -> bool {
         || (dict.has(b"Rect") && dict.has(b"Subtype"))
 }
 
+/// Annotations a person writes on (highlights, notes, stamps...): their /Contents and
+/// /RC hold the comment text. Links and form fields don't.
+fn is_markup(dict: &Dictionary) -> bool {
+    is_annot(dict)
+        && !matches!(
+            name_of(dict, b"Subtype").as_deref(),
+            Some(b"Link") | Some(b"Widget")
+        )
+}
+
 /// Annotations that are notes rather than page content: sticky notes and attachments.
 fn is_note(dict: &Dictionary) -> bool {
     is_annot(dict)
@@ -198,12 +208,6 @@ pub fn analyze(d: &[u8], r: &mut Report) {
 }
 
 fn report_dict(doc: &Document, dict: &Dictionary, r: &mut Report) {
-    let name = |k: &[u8]| {
-        dict.get(k)
-            .ok()
-            .and_then(|o| o.as_name().ok())
-            .map(|n| n.to_vec())
-    };
     if is_attachment(dict) {
         let file = dict
             .get(b"UF")
@@ -229,7 +233,6 @@ fn report_dict(doc: &Document, dict: &Dictionary, r: &mut Report) {
             Severity::Yellow,
         ));
     }
-    let subtype = name(b"Subtype");
     if is_annot(dict) {
         if let Ok(t) = dict.get(b"T") {
             let v = text(deref(doc, t).unwrap_or(t));
@@ -237,11 +240,13 @@ fn report_dict(doc: &Document, dict: &Dictionary, r: &mut Report) {
                 r.add(f);
             }
         }
-        if matches!(subtype.as_deref(), Some(b"Text") | Some(b"Popup")) {
-            if let Ok(c) = dict.get(b"Contents") {
-                let v = text(deref(doc, c).unwrap_or(c));
-                if let Some(f) = rules::finding("PDF comment", "Comment", &v) {
-                    r.add(f);
+        if is_markup(dict) {
+            for key in [b"Contents".as_slice(), b"RC"] {
+                if let Ok(c) = dict.get(key) {
+                    let v = text(deref(doc, c).unwrap_or(c));
+                    if let Some(f) = rules::finding("PDF comment", "Comment", &v) {
+                        r.add(f);
+                    }
                 }
             }
         }
@@ -486,6 +491,10 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
             } else if is_annot(dict) {
                 for k in [b"T".as_slice(), b"M", b"CreationDate", b"NM"] {
                     dict.remove(k);
+                }
+                if is_markup(dict) {
+                    dict.remove(b"Contents");
+                    dict.remove(b"RC");
                 }
             }
         }

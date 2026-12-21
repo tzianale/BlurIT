@@ -7,6 +7,7 @@
 
 use crate::exif;
 use crate::report::Report;
+use crate::rules;
 use crate::xmp;
 use crate::CleanError;
 
@@ -92,8 +93,9 @@ impl Reader<'_> {
 /// A metadata item and its byte ranges (start, end) in the file.
 type MetaItem = (Kind, Vec<(usize, usize)>);
 
-/// Metadata items and their byte ranges in the file.
-fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
+/// Metadata items and their byte ranges in the file, and whether any metadata item is
+/// stored where BlurIt can't follow it (then it is reported, and cleaning refuses).
+fn metadata_items(d: &[u8]) -> Option<(Vec<MetaItem>, bool)> {
     let meta = boxes(d, 0, d.len()).into_iter().find(|b| &b.0 == b"meta")?;
     let children = boxes(d, meta.1 + 4, meta.2); // meta is a full box
     let mut items: Vec<Item> = Vec::new();
@@ -105,7 +107,7 @@ fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
         if kind != b"iinf" {
             continue;
         }
-        let version = d[*s];
+        let version = *d.get(*s)?;
         let first = s + 4 + if version == 0 { 2 } else { 4 };
         for (k, is, ie) in boxes(d, first, *e) {
             if &k != b"infe" {
@@ -114,6 +116,17 @@ fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
             let mut r = Reader { d, p: is, end: ie };
             let v = (r.n(4)? >> 24) as u8;
             if v < 2 {
+                // Old item entries: id, protection index, name, content type.
+                let id = r.n(2)? as u32;
+                r.n(2)?;
+                r.cstr()?;
+                let ct = r.cstr().unwrap_or(&[]);
+                if ct.starts_with(b"application/rdf+xml") {
+                    items.push(Item {
+                        id,
+                        kind: Kind::Xmp,
+                    });
+                }
                 continue;
             }
             let id = r.n(if v == 2 { 2 } else { 4 })? as u32;
@@ -154,6 +167,8 @@ fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
     };
     let count = r.n(if version < 2 { 2 } else { 4 })?;
     let mut out = Vec::new();
+    let mut unreachable = false;
+    let mut located = std::collections::HashSet::new();
     for _ in 0..count.min(10_000) {
         let id = r.n(if version < 2 { 2 } else { 4 })? as u32;
         let method = if version >= 1 { r.n(2)? & 0xF } else { 0 };
@@ -161,25 +176,30 @@ fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
         let base = r.n(base_size)?;
         let extents = r.n(2)?;
         let mut ranges = Vec::new();
+        let mut lost = false;
         for _ in 0..extents.min(1000) {
             r.n(index_size)?;
             let off = r.n(off_size)?;
             let len = r.n(len_size)?;
             let start = match method {
-                0 => base.checked_add(off)? as usize,
-                1 => idat?.0.checked_add(base.checked_add(off)? as usize)?,
-                _ => continue,
+                0 => base.checked_add(off).map(|v| v as usize),
+                1 => idat.and_then(|i| i.0.checked_add(base.checked_add(off)? as usize)),
+                _ => None, // stored inside another item: not followed
             };
-            let end = start.checked_add(len as usize)?;
-            if end <= d.len() {
-                ranges.push((start, end));
+            match start.and_then(|s| Some((s, s.checked_add(len as usize)?))) {
+                Some((s, e)) if e <= d.len() => ranges.push((s, e)),
+                _ => lost = true,
             }
         }
         if let Some(item) = items.iter().find(|i| i.id == id) {
+            located.insert(id);
+            unreachable |= lost;
             out.push((item.kind, ranges));
         }
     }
-    Some(out)
+    // A metadata item with no location at all can't be checked either.
+    unreachable |= items.iter().any(|i| !located.contains(&i.id));
+    Some((out, unreachable))
 }
 
 fn gather(d: &[u8], ranges: &[(usize, usize)]) -> Vec<u8> {
@@ -191,12 +211,19 @@ fn gather(d: &[u8], ranges: &[(usize, usize)]) -> Vec<u8> {
 }
 
 pub fn analyze(d: &[u8], r: &mut Report) {
-    let Some(items) = metadata_items(d) else {
+    let Some((items, unreachable)) = metadata_items(d) else {
         r.notes
             .push("The HEIF structure is damaged; it can't be checked or cleaned.".into());
         return;
     };
-    r.cleanable = true;
+    r.cleanable = !unreachable;
+    if unreachable {
+        r.add(rules::hidden(
+            "HEIF metadata",
+            "Metadata BlurIt can't reach",
+            "stored in a way BlurIt doesn't follow",
+        ));
+    }
     for (kind, ranges) in items {
         let data = gather(d, &ranges);
         match kind {
@@ -221,7 +248,12 @@ const EMPTY_EXIF: &[u8] = b"\0\0\0\0MM\0\x2a\0\0\0\x08\0\0\0\0\0\0";
 const EMPTY_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="w"?>"#;
 
 pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
-    let items = metadata_items(d).ok_or(CleanError::Damaged)?;
+    let (items, unreachable) = metadata_items(d).ok_or(CleanError::Damaged)?;
+    if unreachable {
+        return Err(CleanError::CannotRemove(
+            "some of its metadata is stored in a way BlurIt can't remove".into(),
+        ));
+    }
     let mut out = d.to_vec();
     for (kind, ranges) in items {
         let total: usize = ranges.iter().map(|(s, e)| e - s).sum();

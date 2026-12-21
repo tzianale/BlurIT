@@ -359,3 +359,57 @@ fn tiff_ifd_type_pointer_is_cleaned() {
 fn labels_of(d: &[u8]) -> Vec<String> {
     analyze(d).findings.into_iter().map(|f| f.label).collect()
 }
+
+#[test]
+fn pdf_markup_comment_text_is_found_and_removed() {
+    use lopdf::{dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let content = doc.add_object(Stream::new(dictionary! {}, b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET".to_vec()));
+    let annot = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Highlight",
+        "Rect" => vec![70.into(), 690.into(), 120.into(), 710.into()],
+        "Contents" => Object::string_literal("my private remark"),
+    });
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        "Annots" => vec![annot.into()],
+    });
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+        "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+    }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+
+    let r = analyze(&pdf);
+    assert!(r.findings.iter().any(|f| f.value.contains("my private remark")), "{:?}", r.findings);
+    let c = clean(&pdf).unwrap();
+    assert!(analyze(&c).findings.iter().all(|f| !f.value.contains("private")));
+    assert!(!c.windows(17).any(|w| w == b"my private remark"));
+}
+
+#[test]
+fn heif_metadata_out_of_reach_is_reported_not_passed_as_clean() {
+    fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(t);
+        v.extend_from_slice(body);
+        v
+    }
+    // An Exif item whose bytes live inside another item (iloc construction method 2).
+    let infe = bx(b"infe", &[2, 0, 0, 0, 0, 1, 0, 0, b'E', b'x', b'i', b'f', 0]);
+    let iinf = bx(b"iinf", &[&[0u8, 0, 0, 0, 0, 1][..], &infe].concat());
+    let iloc = bx(b"iloc", &[1, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 16]);
+    let meta = bx(b"meta", &[&[0u8, 0, 0, 0][..], &iinf, &iloc].concat());
+    let ftyp = bx(b"ftyp", b"heic\0\0\0\0mif1heic");
+    let file = [ftyp, meta].concat();
+
+    let r = analyze(&file);
+    assert_eq!(r.format, "HEIF");
+    assert_ne!(r.score, Score::Green, "{:?}", r);
+    assert!(r.findings.iter().any(|f| f.label == "Metadata BlurIt can't reach"));
+    assert!(clean(&file).is_err());
+}

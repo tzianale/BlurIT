@@ -57,8 +57,11 @@ async function inspect(file) {
   const bytes = new Uint8Array(await (tooBig ? file.slice(0, HEAD) : file).arrayBuffer());
   const res = await runCore(bytes, tooBig);
   if (!res.ok) {
-    const report = { format: "?", score: "green", findings: [], cleanable: false, notes: [res.error + " It was left unchanged."], gps: null };
-    return { name: file.name, size: file.size, type: file.type, report, clean: null, error: res.error, remaining: [] };
+    // Unknown is not "nothing found": with "Ask me" the user decides, with "Always clean"
+    // the original goes through with a note (an upload is never blocked by BlurIt).
+    const findings = [{ field: "checker", label: "Not checked", value: res.error, category: "hidden", severity: "yellow" }];
+    const report = { format: "?", score: "yellow", findings, cleanable: false, notes: [res.error + " It was left unchanged."], gps: null };
+    return { name: file.name, size: file.size, type: file.type, report, clean: null, error: "it couldn't be checked", remaining: [] };
   }
   const report = res.report;
   if (tooBig) {
