@@ -1,46 +1,43 @@
 # BlurIt
 
-A Firefox extension that inspects files you select on any webpage and shows you what metadata they contain, before you upload them. Warns about privacy-sensitive data like GPS coordinates, author identity, and embedded EXIF.
+A Firefox extension that shows what a file reveals about you before you upload it, then removes it.
 
-## Features
+<img src="docs/screenshot.png" alt="BlurIt's panel before an upload: GPS position, camera and owner name, a map of where the photo was taken, and two faces ready to blur" width="350">
 
-- Scans files when you select them in any file input on any website
-- Shows metadata in a clean popup with expandable file cards
-- Warns about GPS coordinates, author/artist info, and EXIF data
-- Badge counter on the extension icon shows how many files were scanned on the current page
-- Optional system notifications when metadata is detected
-- Persistent scan history that survives browser restarts
-- Lifetime counter tracking total files scanned
+- **Checks** every file you pick, drop or paste on any site: GPS position, names, camera and lens serial numbers, hidden content (red); camera model, software, dates, editing history (yellow). The toolbar badge shows the worst file on the page; the popup says why.
+- **Cleans** JPEG, PNG, WebP, HEIC, TIFF, PDF and Word/Excel/PowerPoint files without re-encoding them, and uploads the clean copy instead. PDFs lose invisible and covered text, comments, attachments and earlier versions; Office files lose comments, tracked changes and authors.
+- **Shows where** a photo was taken, on a map drawn from bundled data.
+- **Blurs** faces and licence plates in photos. You can untick any area before uploading.
+- **Per site**: always clean, always ask (default), or never touch, set from the popup.
 
-## Supported Formats
+Everything runs on your machine. BlurIt makes no network requests. If a file can't be cleaned, the original is uploaded and BlurIt tells you why. Firefox doesn't let an extension swap a pasted file, so for a paste BlurIt offers a clean copy to download.
 
-| Format | What it extracts |
-|--------|-----------------|
-| JPEG | EXIF: Make, Model, Software, DateTime, Artist, Copyright, GPS coordinates |
-| PNG | tEXt, iTXt, zTXt text chunks |
-| PDF | Author, Title, Subject, Keywords, Creator, Producer, dates |
-| WebP | EXIF / XMP presence |
-| HEIC/HEIF | File type validation, EXIF presence |
-| TIFF | EXIF presence |
-| GIF | Comment extension blocks |
+## Build
 
-## Privacy
+Needs Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130:
 
-All file processing happens entirely in your browser. No data is sent to any server. No network requests are made. Scan history is stored locally using `browser.storage.local` and can be cleared at any time from the popup.
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+scripts/build.sh        # builds the core to WebAssembly in extension/wasm/ and packs dist/blurit.zip
+```
 
-## Permissions
+That is the build the Firefox Add-ons store needs from the source: the WebAssembly in the package comes from `core/` and `wasm/` this way. The models and map data are bundled from `models/` and `data/`.
 
-- **storage** - persist scan history and notification preference across browser restarts
-- **notifications** - optional system notifications when metadata is found (can be toggled off)
+To try it: `about:debugging` → This Firefox → Load Temporary Add-on → `extension/manifest.json`.
 
-## Install
+## Test
 
-**From AMO:** *(coming soon)*
+```sh
+cargo test                    # parsers and cleaners on the files in samples/
+python3 e2e/run.py            # the add-on in headless Firefox (needs selenium, geckodriver)
+scripts/fuzz.sh 600           # cargo-fuzz, 10 minutes per target (needs nightly)
+cargo run -p blurit-cli -- check photo.jpg   # the core from the command line
+```
 
-**Manual (for development):**
-1. Open `about:debugging` in Firefox
-2. Click "This Firefox" > "Load Temporary Add-on"
-3. Select the `manifest.json` file from this directory
+## Credits
+
+Face and plate models: [OpenCV zoo](https://github.com/opencv/opencv_zoo) YuNet (MIT) and LPD-YuNet (Apache-2.0). Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Coasts, borders and lakes: [Natural Earth](https://www.naturalearthdata.com).
 
 ## License
 

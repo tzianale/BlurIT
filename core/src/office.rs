@@ -451,10 +451,7 @@ pub fn remove_elements(xml: &str, local: &str) -> String {
 pub fn unwrap_elements(xml: &str, local: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml.to_string();
-    loop {
-        let Some(i) = find_tag(&rest, local) else {
-            break;
-        };
+    while let Some(i) = find_tag(&rest, local) {
         let Some((cs, ce, end)) = element_span(&rest, i) else {
             break;
         };

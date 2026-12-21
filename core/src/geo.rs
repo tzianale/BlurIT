@@ -249,7 +249,7 @@ fn map_svg(lat: f64, lon: f64, p: &Places) -> String {
         .map(|i| p.get(i))
         .filter(|pl| pl.lon >= x0 && pl.lon <= x1)
         .collect();
-    near.sort_by(|a, b| b.pop.cmp(&a.pop));
+    near.sort_by_key(|p| std::cmp::Reverse(p.pop));
     // Label boxes already used (x0, y0, x1, y1), starting with the pin.
     let mut taken: Vec<(f64, f64, f64, f64)> = vec![
         (

@@ -348,7 +348,15 @@
         card.append(head, el("div", "verdict", SCORE_TEXT[res.report.score]));
         const ul = el("ul");
         const seen = new Set();
+        // Latitude, longitude and other GPS fields become one line with the position.
+        const gps = res.report.gps;
+        if (gps) {
+          const li = el("li", "red");
+          li.append(el("span", "label", "GPS position: "), el("span", "value", `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}`));
+          ul.append(li);
+        }
         for (const f of res.report.findings) {
+          if (gps && f.label === "GPS position") continue;
           const key = f.label + f.value;
           if (seen.has(key)) continue;
           seen.add(key);

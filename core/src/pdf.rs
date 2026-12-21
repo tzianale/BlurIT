@@ -33,7 +33,9 @@ fn text(o: &Object) -> String {
 fn decode_text(b: &[u8]) -> String {
     if b.starts_with(&[0xFE, 0xFF]) {
         let u: Vec<u16> = b[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&u)
@@ -155,7 +157,7 @@ pub fn analyze(d: &[u8], r: &mut Report) {
         ));
     }
 
-    for (_, obj) in doc.objects.iter() {
+    for obj in doc.objects.values() {
         match obj {
             Object::Stream(s) if is_xmp_stream(s) => {
                 if let Ok(c) = s

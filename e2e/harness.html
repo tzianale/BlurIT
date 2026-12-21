@@ -20,6 +20,14 @@
       if (e.clipboardData.files.length) { e.preventDefault(); recordFile("paste", e.clipboardData.files); }
     });
 
+    // Test-only: BlurIt's panel lives in a closed shadow root; open it here so the
+    // test can read what the panel shows (window.panelText(), window.panelHas()).
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) { return attach.call(this, { ...init, mode: "open" }); };
+    const panelRoot = () => document.querySelector("blurit-panel")?.shadowRoot;
+    window.panelText = () => panelRoot()?.querySelector(".panel")?.innerText || "";
+    window.panelHas = (sel) => !!panelRoot()?.querySelector(sel);
+
     let listener = null;
     const noop = () => {};
     window.browser = {

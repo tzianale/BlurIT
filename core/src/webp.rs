@@ -91,7 +91,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
         }
         let at = out.len();
         out.extend_from_slice(&d[c.start..c.end]);
-        if &c.kind == b"VP8X" && c.body.len() >= 1 {
+        if &c.kind == b"VP8X" && !c.body.is_empty() {
             out[at + 8] &= !(0x08 | 0x04); // EXIF and XMP flags
         }
     }

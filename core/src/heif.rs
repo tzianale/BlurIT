@@ -15,7 +15,7 @@ pub fn is_heif(d: &[u8]) -> bool {
         return false;
     }
     let size = (u32::from_be_bytes([d[0], d[1], d[2], d[3]]) as usize).min(d.len());
-    d[8..size.max(12)].chunks_exact(4).any(|b| {
+    d[8..size.max(12)].as_chunks::<4>().0.iter().any(|b| {
         matches!(
             b,
             b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"avif" | b"avis"
@@ -89,8 +89,11 @@ impl Reader<'_> {
     }
 }
 
+/// A metadata item and its byte ranges (start, end) in the file.
+type MetaItem = (Kind, Vec<(usize, usize)>);
+
 /// Metadata items and their byte ranges in the file.
-fn metadata_items(d: &[u8]) -> Option<Vec<(Kind, Vec<(usize, usize)>)>> {
+fn metadata_items(d: &[u8]) -> Option<Vec<MetaItem>> {
     let meta = boxes(d, 0, d.len()).into_iter().find(|b| &b.0 == b"meta")?;
     let children = boxes(d, meta.1 + 4, meta.2); // meta is a full box
     let mut items: Vec<Item> = Vec::new();

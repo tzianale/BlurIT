@@ -64,7 +64,14 @@ async function main() {
     if (f.report.findings.length) {
       const ul = el("ul");
       const seen = new Set();
+      const gps = f.report.gps;
+      if (gps) {
+        const li = el("li", "red");
+        li.append(el("span", "label", "GPS position: "), el("span", "value", `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)}`));
+        ul.append(li);
+      }
       for (const x of f.report.findings) {
+        if (gps && x.label === "GPS position") continue;
         if (seen.has(x.label + x.value)) continue;
         seen.add(x.label + x.value);
         const li = el("li", x.severity);

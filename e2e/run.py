@@ -330,6 +330,15 @@ def main():
         r = received(d, 1)
         check("paste, nothing found, second paste goes through", len(r) == 1, r)
 
+        # Location preview: place name and an offline map drawn by the core.
+        harness()
+        d.execute_script("pasteFile(arguments[0])", "/samples/jpeg/gps.jpg")
+        time.sleep(2)
+        text = d.execute_script("return panelText()")
+        check("panel shows where a photo was taken",
+              "Taken near Zürich" in text and d.execute_script("return panelHas('.where svg path')"), text)
+        press(d, Keys.ESCAPE, wait=0)
+
         harness()
         d.execute_script("pasteFile(arguments[0], true)", "/" + full)
         r = received(d, 1, timeout=3)

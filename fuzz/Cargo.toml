@@ -25,4 +25,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "blur"
+path = "fuzz_targets/blur.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

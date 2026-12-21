@@ -19,7 +19,10 @@ use crate::{exif, jpeg};
 static FACE_MODEL: &[u8] = include_bytes!("../../models/face_yunet_2023mar.onnx");
 static PLATE_MODEL: &[u8] = include_bytes!("../../models/plate_lpd_yunet_2023mar.onnx");
 
-const WORK_MAX: u32 = 1600; // detection runs on a copy at most this big
+const WORK_MAX: u32 = 1600;
+const MAX_SIDE: u32 = 16_384;
+const MAX_PIXELS: u64 = 64_000_000; // 64 MP
+const MAX_ALLOC: u64 = 512 * 1024 * 1024; // detection runs on a copy at most this big
 const FACE_SCORE: f32 = 0.6;
 const PLATE_SCORE: f32 = 0.45;
 const NMS_IOU: f32 = 0.3;
@@ -94,7 +97,17 @@ pub fn decode(d: &[u8]) -> Result<(DynamicImage, ImageFormat), BlurError> {
     } else {
         return Err(BlurError::NotAPhoto);
     };
-    let img = image::load_from_memory_with_format(d, fmt).map_err(|_| BlurError::NotAPhoto)?;
+    // A damaged or hostile header can claim a huge size: refuse it before allocating.
+    let mut reader = image::ImageReader::with_format(Cursor::new(d), fmt);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|_| BlurError::NotAPhoto)?;
+    if img.width() as u64 * img.height() as u64 > MAX_PIXELS {
+        return Err(BlurError::NotAPhoto);
+    }
     let o = if fmt == ImageFormat::Jpeg {
         jpeg_orientation(d)
     } else {
@@ -251,7 +264,7 @@ fn plate_priors(w: usize, h: usize) -> Vec<[f32; 4]> {
         &[128.0, 192.0, 256.0],
     ];
     let steps = [8.0f32, 16.0, 32.0, 64.0];
-    let f2 = [((h + 1) / 2) / 2, ((w + 1) / 2) / 2];
+    let f2 = [h.div_ceil(2) / 2, w.div_ceil(2) / 2];
     let f3 = [f2[0] / 2, f2[1] / 2];
     let f4 = [f3[0] / 2, f3[1] / 2];
     let f5 = [f4[0] / 2, f4[1] / 2];
