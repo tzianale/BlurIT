@@ -78,11 +78,34 @@ fn text_chunk(c: &Chunk) -> Option<(String, String)> {
     Some((key, text))
 }
 
-fn is_metadata(kind: &[u8; 4]) -> bool {
+/// Chunks a clean copy keeps: image data and how to display it. Everything else is dropped.
+fn is_kept(kind: &[u8; 4]) -> bool {
     matches!(
         kind,
-        b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf" | b"tIME" | b"caBX" | b"dSIG"
+        b"IHDR"
+            | b"PLTE"
+            | b"IDAT"
+            | b"IEND"
+            | b"tRNS"
+            | b"gAMA"
+            | b"cHRM"
+            | b"sRGB"
+            | b"iCCP"
+            | b"sBIT"
+            | b"pHYs"
+            | b"bKGD"
+            | b"cICP"
+            | b"mDCV"
+            | b"cLLI"
+            | b"acTL"
+            | b"fcTL"
+            | b"fdAT"
     )
+}
+
+/// Chunks analyze() reads itself.
+fn is_known_metadata(kind: &[u8; 4]) -> bool {
+    matches!(kind, b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf" | b"tIME")
 }
 
 pub fn analyze(d: &[u8], r: &mut Report) {
@@ -143,6 +166,16 @@ pub fn analyze(d: &[u8], r: &mut Report) {
                     r.add(f);
                 }
             }
+            k if !is_kept(k) && !is_known_metadata(k) => {
+                let name = String::from_utf8_lossy(k).into_owned();
+                r.add(rules::custom(
+                    &format!("PNG {name}"),
+                    "Extra data block",
+                    &format!("{name} chunk, {} bytes", c.data.len()),
+                    crate::report::Category::Other,
+                    crate::report::Severity::Yellow,
+                ));
+            }
             _ => {}
         }
     }
@@ -182,7 +215,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     out.extend_from_slice(SIG);
     let mut has_end = false;
     for c in &chunks {
-        if is_metadata(&c.kind) {
+        if !is_kept(&c.kind) {
             continue;
         }
         out.extend_from_slice(&d[c.start..c.end]);

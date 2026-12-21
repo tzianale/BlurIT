@@ -123,6 +123,18 @@ fn payload<'a>(d: &'a [u8], p: &Part) -> &'a [u8] {
     d.get(p.start + 4..p.end).unwrap_or(&[])
 }
 
+/// Segments a clean copy keeps: what the decoder needs, plus JFIF, the colour profile and
+/// Adobe's colour transform flag. Everything else is dropped.
+fn is_kept(m: u8, body: &[u8]) -> bool {
+    match m {
+        0xC0..=0xCF | 0xDB | 0xDD | 0xDA => true, // SOFn, DHT, DAC, DQT, DRI, SOS
+        0xE0 => body.starts_with(b"JFIF\0"),
+        0xE2 => body.starts_with(b"ICC_PROFILE\0"),
+        0xEE => body.starts_with(b"Adobe"),
+        _ => false,
+    }
+}
+
 pub fn is_jpeg(d: &[u8]) -> bool {
     d.len() >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF
 }
@@ -189,6 +201,15 @@ pub fn analyze(d: &[u8], r: &mut Report) {
                     "JFIF",
                     "Embedded thumbnail",
                     "JFIF thumbnail",
+                ));
+            }
+            m if !(0xE0..=0xEF).contains(&m) && m != 0xFE && !is_kept(m, body) && m != 0xD8 => {
+                r.add(rules::custom(
+                    &format!("JPEG marker {m:02X}"),
+                    "Extra data block",
+                    &format!("segment FF{m:02X}, {} bytes", body.len()),
+                    Category::Other,
+                    Severity::Yellow,
                 ));
             }
             0xE3..=0xEF if m != 0xEE && m != 0xED => {
@@ -299,13 +320,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
             Kind::Segment(0xD8) => {}
             Kind::Segment(m) => {
                 let body = payload(d, p);
-                let keep = match m {
-                    0xE0 => body.starts_with(b"JFIF\0"),
-                    0xE2 => body.starts_with(b"ICC_PROFILE\0"),
-                    0xEE => body.starts_with(b"Adobe"),
-                    0xE1 | 0xE3..=0xED | 0xEF | 0xFE => false,
-                    _ => true,
-                };
+                let keep = is_kept(m, body);
                 if !keep {
                     continue;
                 }

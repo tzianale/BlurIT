@@ -71,7 +71,7 @@ pub fn finding(source: &str, name: &str, value: &str) -> Option<Finding> {
         return None;
     }
     Some(Finding {
-        field: format!("{source} {name}"),
+        field: display_value(&format!("{source} {name}")),
         label: label.to_string(),
         value,
         category,
@@ -82,7 +82,7 @@ pub fn finding(source: &str, name: &str, value: &str) -> Option<Finding> {
 /// A finding for content the user can't see in the file but the recipient can.
 pub fn hidden(source: &str, label: &str, value: &str) -> Finding {
     Finding {
-        field: format!("{source} hidden"),
+        field: display_value(&format!("{source} hidden")),
         label: label.to_string(),
         value: display_value(value),
         category: Hidden,
@@ -99,7 +99,7 @@ pub fn custom(
     severity: Severity,
 ) -> Finding {
     Finding {
-        field: source.to_string(),
+        field: display_value(source),
         label: label.to_string(),
         value: display_value(value),
         category,
