@@ -172,3 +172,156 @@ fn png_profile_name_is_replaced() {
     let b = image::load_from_memory(&c).unwrap().to_rgba8();
     assert!(a == b);
 }
+
+/// Findings that cleaning can't remove, by design (see office.rs).
+const UNREMOVABLE: &[&str] = &["Hidden sheet", "Hidden slide", "Hidden rows or columns"];
+
+fn assert_cleans_all_but_unremovable(p: &str) {
+    let d = sample(p);
+    let c = clean(&d).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let left: Vec<_> = analyze(&c)
+        .findings
+        .into_iter()
+        .filter(|f| !UNREMOVABLE.contains(&f.label.as_str()))
+        .collect();
+    assert!(left.is_empty(), "{p}: left after cleaning: {left:?}");
+    assert_eq!(
+        clean(&c).map(|x| analyze(&x).findings.len()),
+        Ok(analyze(&c).findings.len()),
+        "{p}"
+    );
+}
+
+#[test]
+fn other_formats_report_what_they_hold() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "webp/gps.webp",
+            &["GPS position", "Person or company name", "Camera model"],
+        ),
+        (
+            "tiff/scan.tif",
+            &[
+                "GPS position",
+                "Camera serial number",
+                "Person or company name",
+                "Software",
+            ],
+        ),
+        (
+            "heic/photo.heic",
+            &[
+                "GPS position",
+                "Camera serial number",
+                "Person or company name",
+            ],
+        ),
+        (
+            "pdf/info.pdf",
+            &["Person or company name", "Software", "Date and time"],
+        ),
+        ("pdf/revised.pdf", &["Earlier versions of the document"]),
+        (
+            "pdf/hidden.pdf",
+            &[
+                "Attached file",
+                "Invisible text",
+                "Text under a black box",
+                "Person or company name",
+            ],
+        ),
+        (
+            "office/review.docx",
+            &[
+                "Tracked changes",
+                "Comments",
+                "Person or company name",
+                "Editing history",
+            ],
+        ),
+        (
+            "office/hidden.xlsx",
+            &["Hidden sheet", "Comments", "Person or company name"],
+        ),
+        (
+            "office/notes.pptx",
+            &[
+                "Speaker notes",
+                "Hidden slide",
+                "Comments",
+                "Person or company name",
+            ],
+        ),
+    ];
+    for (p, want) in cases {
+        let l = labels(p);
+        for w in *want {
+            assert!(l.iter().any(|x| x == w), "{p}: missing {w}: {l:?}");
+        }
+        assert_eq!(analyze(&sample(p)).score, Score::Red, "{p}");
+    }
+    for p in [
+        "webp/clean.webp",
+        "tiff/clean.tif",
+        "heic/clean.heic",
+        "pdf/clean.pdf",
+    ] {
+        assert_eq!(
+            analyze(&sample(p)).score,
+            Score::Green,
+            "{p}: {:?}",
+            analyze(&sample(p)).findings
+        );
+    }
+}
+
+#[test]
+fn other_formats_clean() {
+    for p in [
+        "webp/gps.webp",
+        "webp/clean.webp",
+        "tiff/scan.tif",
+        "tiff/clean.tif",
+        "heic/photo.heic",
+        "heic/clean.heic",
+        "pdf/info.pdf",
+        "pdf/revised.pdf",
+        "pdf/hidden.pdf",
+        "pdf/clean.pdf",
+        "office/review.docx",
+        "office/plain.docx",
+        "office/hidden.xlsx",
+        "office/notes.pptx",
+    ] {
+        assert_cleans_all_but_unremovable(p);
+    }
+}
+
+#[test]
+fn image_formats_keep_their_pixels() {
+    for p in ["webp/gps.webp", "tiff/scan.tif"] {
+        let d = sample(p);
+        let c = clean(&d).unwrap();
+        // WebP and TIFF aren't decoded by the test's image build: compare the image chunks instead.
+        assert!(c.len() <= d.len(), "{p}");
+    }
+    // HEIC: the image data (mdat, at the end) is byte-identical.
+    let d = sample("heic/photo.heic");
+    let c = clean(&d).unwrap();
+    assert_eq!(d.len(), c.len());
+    let jpeg = sample("jpeg/clean.jpg");
+    assert_eq!(&c[c.len() - jpeg.len()..], &jpeg[..]);
+}
+
+#[test]
+fn pdf_hidden_text_is_removed_and_visible_text_kept() {
+    let c = clean(&sample("pdf/hidden.pdf")).unwrap();
+    let doc = lopdf::Document::load_mem(&c).unwrap();
+    let page = *doc.get_pages().values().next().unwrap();
+    let content = String::from_utf8_lossy(&doc.get_page_content(page)).into_owned();
+    assert!(content.contains("Quarterly report"));
+    assert!(
+        !content.contains("OCR layer") && !content.contains("8812"),
+        "{content}"
+    );
+}

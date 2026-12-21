@@ -17,15 +17,19 @@ pub struct Exif {
     /// Embedded thumbnail as (offset, length) inside the TIFF data.
     pub thumbnail: Option<(usize, usize)>,
     pub has_maker_note: bool,
+    /// XMP, IPTC and Photoshop blocks stored as TIFF tags (TIFF files, sometimes EXIF).
+    pub xmp: Option<String>,
+    pub iptc: Option<Vec<u8>>,
+    pub photoshop: Option<Vec<u8>>,
 }
 
-struct Tiff<'a> {
-    d: &'a [u8],
-    le: bool,
+pub(crate) struct Tiff<'a> {
+    pub d: &'a [u8],
+    pub le: bool,
 }
 
 impl<'a> Tiff<'a> {
-    fn u16(&self, o: usize) -> Option<u16> {
+    pub fn u16(&self, o: usize) -> Option<u16> {
         let b = self.d.get(o..o.checked_add(2)?)?;
         Some(if self.le {
             u16::from_le_bytes([b[0], b[1]])
@@ -33,7 +37,7 @@ impl<'a> Tiff<'a> {
             u16::from_be_bytes([b[0], b[1]])
         })
     }
-    fn u32(&self, o: usize) -> Option<u32> {
+    pub fn u32(&self, o: usize) -> Option<u32> {
         let b = self.d.get(o..o.checked_add(4)?)?;
         let a = [b[0], b[1], b[2], b[3]];
         Some(if self.le {
@@ -45,13 +49,13 @@ impl<'a> Tiff<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Entry {
-    tag: u16,
-    typ: u16,
-    count: u32,
+pub(crate) struct Entry {
+    pub tag: u16,
+    pub typ: u16,
+    pub count: u32,
     /// Absolute offset of the value bytes.
-    at: usize,
-    len: usize,
+    pub at: usize,
+    pub len: usize,
 }
 
 fn type_size(t: u16) -> usize {
@@ -64,7 +68,7 @@ fn type_size(t: u16) -> usize {
     }
 }
 
-fn read_ifd(t: &Tiff, off: usize) -> Option<(Vec<Entry>, u32)> {
+pub(crate) fn read_ifd(t: &Tiff, off: usize) -> Option<(Vec<Entry>, u32)> {
     let n = t.u16(off)? as usize;
     if n > MAX_ENTRIES {
         return None;
@@ -236,6 +240,9 @@ pub fn parse(d: &[u8]) -> Option<Exif> {
         orientation: None,
         thumbnail: None,
         has_maker_note: false,
+        xmp: None,
+        iptc: None,
+        photoshop: None,
     };
     let mut queue: Vec<(Ifd, usize)> = vec![(Ifd::Main, t.u32(4)? as usize)];
     let mut seen: Vec<usize> = Vec::new();
@@ -265,6 +272,11 @@ pub fn parse(d: &[u8]) -> Option<Exif> {
                 (Ifd::Thumb, 0x0201) => thumb_off = t.u32(e.at),
                 (Ifd::Thumb, 0x0202) => thumb_len = t.u32(e.at),
                 (Ifd::Exif, 0x927C) => ex.has_maker_note = true,
+                (Ifd::Main, 0x02BC) => {
+                    ex.xmp = Some(String::from_utf8_lossy(&t.d[e.at..e.at + e.len]).into_owned())
+                }
+                (Ifd::Main, 0x83BB) => ex.iptc = Some(t.d[e.at..e.at + e.len].to_vec()),
+                (Ifd::Main, 0x8649) => ex.photoshop = Some(t.d[e.at..e.at + e.len].to_vec()),
                 (Ifd::Gps, 0x0001) => lat_ref = ascii(&t, e).chars().next().unwrap_or('N'),
                 (Ifd::Gps, 0x0003) => lon_ref = ascii(&t, e).chars().next().unwrap_or('E'),
                 (Ifd::Gps, 0x0002) => lat = dms(&rationals(&t, e)),
@@ -323,6 +335,17 @@ pub fn report(ex: &Exif, source: &str, r: &mut Report) {
             Category::Device,
             Severity::Yellow,
         ));
+    }
+    if let Some(x) = &ex.xmp {
+        crate::xmp::report(x, "XMP", r);
+    }
+    if let Some(i) = &ex.iptc {
+        crate::iptc::report_iptc(i, r);
+    }
+    if let Some(p) = &ex.photoshop {
+        let mut block = b"Photoshop 3.0\0".to_vec();
+        block.extend_from_slice(p);
+        crate::iptc::report_photoshop(&block, r);
     }
     if let Some(g) = ex.gps {
         r.gps.get_or_insert(g);

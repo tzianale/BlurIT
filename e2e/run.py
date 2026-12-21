@@ -192,6 +192,12 @@ def main():
         r = received(d, 1)
         check("drop, always clean", len(r) == 1 and r[0]["sha"] == clean, r)
 
+        for doc in ["samples/pdf/hidden.pdf", "samples/office/review.docx", "samples/heic/photo.heic"]:
+            open_page(d)
+            pick(d, doc)
+            r = received(d, 1)
+            check(f"picker, always clean, {Path(doc).suffix}", len(r) == 1 and r[0]["sha"] == clean_sha(ROOT / doc), r)
+
         png = "samples/png/text.png"
         open_page(d)
         pick(d, png)

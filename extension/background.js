@@ -1,40 +1,75 @@
-// BlurIt background: runs the Rust core (WebAssembly) on files sent by the content script.
-// No network access: the only fetch is the extension's own .wasm file.
-
-const ready = wasm_bindgen({ module_or_path: browser.runtime.getURL("wasm/blurit_wasm_bg.wasm") });
+// BlurIt background: runs the Rust core (WebAssembly, in worker.js) on files sent by the
+// content script. No network access: the only fetch is the extension's own .wasm file.
 
 const MAX_CLEAN = 200 * 1024 * 1024; // bigger files are only checked, never rewritten
 const HEAD = 16 * 1024 * 1024;       // how much of a big file is checked
+const TIMEOUT = 30000;               // a file that takes longer is passed through unchanged
 const COLORS = { green: "#2e7d32", yellow: "#c98a00", red: "#c62828" };
 const RANK = { green: 0, yellow: 1, red: 2 };
 
 const tabs = new Map(); // tabId -> [{ name, size, report, outcome }]
 
+// ---------- The core runs in a worker that is replaced if it crashes or hangs ----------
+
+let worker = null;
+let nextId = 1;
+const waiting = new Map();
+
+function startWorker() {
+  worker = new Worker(browser.runtime.getURL("worker.js"));
+  worker.onmessage = (e) => {
+    const w = waiting.get(e.data.id);
+    if (!w) return;
+    waiting.delete(e.data.id);
+    clearTimeout(w.timer);
+    if (e.data.fatal) restartWorker();
+    w.resolve(e.data);
+  };
+  worker.onerror = () => restartWorker();
+}
+
+function restartWorker() {
+  if (worker) worker.terminate();
+  worker = null;
+  for (const [id, w] of waiting) {
+    clearTimeout(w.timer);
+    w.resolve({ id, ok: false, error: "BlurIt's checker stopped on this file." });
+  }
+  waiting.clear();
+}
+
+function runCore(bytes, checkOnly) {
+  if (!worker) startWorker();
+  const id = nextId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      resolve({ id, ok: false, error: "Checking this file took too long." });
+      restartWorker();
+    }, TIMEOUT);
+    waiting.set(id, { resolve, timer });
+    worker.postMessage({ id, bytes, check_only: checkOnly }, [bytes.buffer]);
+  });
+}
+
 async function inspect(file) {
-  await ready;
   const tooBig = file.size > MAX_CLEAN;
   const bytes = new Uint8Array(await (tooBig ? file.slice(0, HEAD) : file).arrayBuffer());
-  const report = JSON.parse(wasm_bindgen.analyze(bytes));
-  let clean = null;
-  let error = null;
+  const res = await runCore(bytes, tooBig);
+  if (!res.ok) {
+    const report = { format: "?", score: "green", findings: [], cleanable: false, notes: [res.error + " It was left unchanged."], gps: null };
+    return { name: file.name, size: file.size, type: file.type, report, clean: null, error: res.error, remaining: [] };
+  }
+  const report = res.report;
   if (tooBig) {
     report.cleanable = false;
     report.notes.push("Larger than 200 MB: only the start was checked, and it is uploaded unchanged.");
   }
-  if (report.score !== "green") {
-    if (report.cleanable) {
-      try {
-        const out = wasm_bindgen.clean(bytes);
-        // A fresh timestamp: the original's "last modified" date is metadata too.
-        clean = new File([out], file.name, { type: file.type, lastModified: Date.now() });
-      } catch (e) {
-        error = String((e && e.message) || e);
-      }
-    } else {
-      error = report.notes[0] || "BlurIt can't clean this file type yet.";
-    }
-  }
-  return { name: file.name, size: file.size, type: file.type, report, clean, error };
+  let error = res.error;
+  if (tooBig && report.score !== "green") error = "it is larger than 200 MB";
+  // A fresh timestamp: the original's "last modified" date is metadata too.
+  const clean = res.clean ? new File([res.clean], file.name, { type: file.type, lastModified: Date.now() }) : null;
+  return { name: file.name, size: file.size, type: file.type, report, clean, error, remaining: res.remaining || [] };
 }
 
 function record(tabId, entries) {

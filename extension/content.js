@@ -85,6 +85,9 @@
       toast("BlurIt couldn't check this file, so it was left unchanged.");
       return { files };
     }
+    for (const r of results) {
+      if (r.error && r.report.score === "green") toast(`${r.name}: ${r.error} It was uploaded unchanged.`);
+    }
     const flagged = results.some((r) => r.report.score !== "green");
     let choice;
     if (!flagged) {
@@ -344,6 +347,10 @@
         card.append(ul);
         if (res.report.score !== "green" && !res.clean) {
           card.append(el("p", "warn", `Can't be cleaned: ${res.error}`));
+        }
+        if (res.clean && res.remaining && res.remaining.length) {
+          const left = [...new Set(res.remaining.map((f) => `${f.label}: ${f.value}`))].join("; ");
+          card.append(el("p", "warn", `The clean copy still has: ${left}. Remove it in the app that made the file.`));
         }
         box.append(card);
       }

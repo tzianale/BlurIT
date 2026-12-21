@@ -57,4 +57,35 @@ cp $S/png/clean.png $S/png/exif.png
 ex -Make=Apple '-Model=iPhone 15 Pro' \
    -GPSLatitude=47.3717 -GPSLatitudeRef=N -GPSLongitude=8.5390 -GPSLongitudeRef=E $S/png/exif.png
 
+# --- WebP and TIFF ---
+mkdir -p $S/webp $S/tiff
+magick "$T/base.png" -strip -quality 85 $S/webp/clean.webp
+cp $S/webp/clean.webp $S/webp/gps.webp
+ex -Make=Samsung '-Model=Galaxy S25' '-Artist=Alexis Example' \
+   -GPSLatitude=47.3717 -GPSLatitudeRef=N -GPSLongitude=8.5390 -GPSLongitudeRef=E \
+   '-XMP-dc:Creator=Alexis Example' $S/webp/gps.webp
+magick "$T/base.png" -strip -compress lzw $S/tiff/clean.tif
+cp $S/tiff/clean.tif $S/tiff/scan.tif
+ex -Make=Epson '-Model=Perfection V600' '-Artist=Alexis Example' -HostComputer=alexis-laptop \
+   -SerialNumber=X4K8001234 -GPSLatitude=46.95 -GPSLatitudeRef=N -GPSLongitude=7.44 -GPSLongitudeRef=E \
+   '-XMP-dc:Creator=Alexis Example' '-IPTC:By-line=Alexis Example' $S/tiff/scan.tif
+
+# --- HEIF, PDF, Office ---
+python3 scripts/make_samples_extra.py $S "$T"
+cp $S/heic/clean.heic $S/heic/photo.heic
+ex -Make=Apple '-Model=iPhone 16 Pro' -LensMake=Apple -SerialNumber=F17XK2 \
+   -GPSLatitude=46.2044 -GPSLatitudeRef=N -GPSLongitude=6.1432 -GPSLongitudeRef=E \
+   '-XMP-dc:Creator=Alexis Example' $S/heic/photo.heic
+# exiftool writes PDF changes as an incremental update: the old values stay in the file.
+cp $S/pdf/info.pdf $S/pdf/revised.pdf
+ex '-PDF:Author=Sam Other' '-PDF:Title=Final offer' $S/pdf/revised.pdf
+
+mkdir -p $S/office
+for f in review plain; do
+  soffice --headless --convert-to docx --outdir "$T" "$T/$f.fodt" >/dev/null 2>&1
+done
+soffice --headless --convert-to xlsx --outdir "$T" "$T/hidden.fods" >/dev/null 2>&1
+soffice --headless --convert-to pptx --outdir "$T" "$T/notes.fodp" >/dev/null 2>&1
+cp "$T/review.docx" "$T/plain.docx" "$T/hidden.xlsx" "$T/notes.pptx" $S/office/
+
 echo "samples written to $S/"

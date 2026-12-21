@@ -4,11 +4,16 @@
 //! bytes, never by the name or MIME type a page reports.
 
 pub mod exif;
+pub mod heif;
 pub mod iptc;
 pub mod jpeg;
+pub mod office;
+pub mod pdf;
 pub mod png;
 pub mod report;
 pub mod rules;
+pub mod tiff;
+pub mod webp;
 pub mod xmp;
 
 pub use report::{Category, Finding, Gps, Report, Score, Severity};
@@ -17,6 +22,11 @@ pub use report::{Category, Finding, Gps, Report, Score, Severity};
 pub enum Format {
     Jpeg,
     Png,
+    WebP,
+    Heif,
+    Tiff,
+    Pdf,
+    Office,
     Unknown,
 }
 
@@ -25,6 +35,16 @@ pub fn detect(d: &[u8]) -> Format {
         Format::Jpeg
     } else if png::is_png(d) {
         Format::Png
+    } else if webp::is_webp(d) {
+        Format::WebP
+    } else if heif::is_heif(d) {
+        Format::Heif
+    } else if tiff::is_tiff(d) {
+        Format::Tiff
+    } else if pdf::is_pdf(d) {
+        Format::Pdf
+    } else if office::is_zip(d) && office::read(d).is_some() {
+        Format::Office
     } else {
         Format::Unknown
     }
@@ -58,11 +78,26 @@ pub fn analyze(d: &[u8]) -> Report {
     let mut r = Report::new(match fmt {
         Format::Jpeg => "JPEG",
         Format::Png => "PNG",
+        Format::WebP => "WebP",
+        Format::Heif => "HEIF",
+        Format::Tiff => "TIFF",
+        Format::Pdf => "PDF",
+        Format::Office => "Office",
         Format::Unknown => "Unknown",
     });
     match fmt {
         Format::Jpeg => jpeg::analyze(d, &mut r),
         Format::Png => png::analyze(d, &mut r),
+        Format::WebP => webp::analyze(d, &mut r),
+        Format::Heif => heif::analyze(d, &mut r),
+        Format::Tiff => tiff::analyze(d, &mut r),
+        Format::Pdf => pdf::analyze(d, &mut r),
+        Format::Office => {
+            if let Some(p) = office::read(d) {
+                r.format = p.kind.to_string();
+                office::analyze(&p, &mut r);
+            }
+        }
         Format::Unknown => r.notes.push("BlurIt doesn't check this file type.".into()),
     }
     r.finish()
@@ -73,6 +108,13 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     match detect(d) {
         Format::Jpeg => jpeg::clean(d),
         Format::Png => png::clean(d),
+        Format::WebP => webp::clean(d),
+        Format::Heif => heif::clean(d),
+        Format::Tiff => tiff::clean(d),
+        Format::Pdf => pdf::clean(d),
+        Format::Office => office::read(d)
+            .ok_or(CleanError::Damaged)
+            .and_then(|p| office::clean(&p)),
         Format::Unknown => Err(CleanError::Unsupported),
     }
 }
