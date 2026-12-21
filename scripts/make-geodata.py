@@ -66,7 +66,7 @@ def lines_of(path, kind):
 
 buf = bytearray()
 count = 0
-for kind, path in [(0, "ne_50m_coastline.geojson"), (1, "ne_50m_admin_0_boundary_lines_land.geojson"), (2, "ne_50m_lakes.geojson")]:
+for kind, path in [(0, "ne_50m_coastline.geojson"), (1, "ne_10m_admin_0_boundary_lines_land.geojson"), (2, "ne_10m_lakes.geojson"), (2, "ne_10m_lakes_europe.geojson")]:
     for k, pts in lines_of(path, kind):
         q = [(round(x * 1e4), round(y * 1e4)) for x, y in pts]
         xs, ys = [p[0] for p in q], [p[1] for p in q]

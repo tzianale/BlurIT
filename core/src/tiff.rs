@@ -122,6 +122,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     let mut seen = Vec::new();
     // One visited set and budget for every directory wiped in this file.
     let mut wiped: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut budget = WIPE_BUDGET;
     while off != 0 {
         if seen.contains(&off) || seen.len() >= MAX_IFDS {
             break;
@@ -142,7 +143,7 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
             }
             if is_ifd_pointer(e.tag, e.typ) {
                 for sub in values_u32(&t, e) {
-                    wipe_ifd(&t, &mut out, sub as usize, 0, &mut wiped);
+                    wipe_ifd(&t, &mut out, sub as usize, 0, &mut wiped, &mut budget)?;
                 }
             }
             if e.tag == 513 {
@@ -179,6 +180,10 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
     Ok(out)
 }
 
+/// Directories a dropped pointer may lead to. Past this, cleaning fails instead of
+/// leaving anything unwiped.
+const WIPE_BUDGET: usize = 4096;
+
 /// Zero a directory that is being dropped: its values, any image data it points to
 /// (previews), and the directories it points to.
 fn wipe_ifd(
@@ -187,12 +192,21 @@ fn wipe_ifd(
     off: usize,
     depth: usize,
     seen: &mut std::collections::HashSet<usize>,
-) {
-    if depth > 8 || off == 0 || seen.len() > 256 || !seen.insert(off) {
-        return;
+    budget: &mut usize,
+) -> Result<(), CleanError> {
+    if off == 0 || off >= t.d.len() || !seen.insert(off) {
+        return Ok(());
     }
+    if depth > 16 || *budget == 0 {
+        return Err(CleanError::CannotRemove(
+            "the file's metadata is nested too deeply to remove safely".into(),
+        ));
+    }
+    *budget -= 1;
+    // Not a readable directory: nothing there can be read as metadata either
+    // (the analyzer reads directories the same way), and the bytes may be image data.
     let Some(entries) = raw_entries(t, off) else {
-        return;
+        return Ok(());
     };
     let get = |tag: u16| {
         entries
@@ -213,7 +227,7 @@ fn wipe_ifd(
     for e in &entries {
         if is_ifd_pointer(e.tag, e.typ) || e.tag == EXIF_IFD {
             for sub in values_u32(t, e) {
-                wipe_ifd(t, out, sub as usize, depth + 1, seen);
+                wipe_ifd(t, out, sub as usize, depth + 1, seen, budget)?;
             }
         }
         if e.len > 4 {
@@ -221,4 +235,5 @@ fn wipe_ifd(
         }
     }
     zero(out, off, 2 + entries.len() * 12 + 4);
+    Ok(())
 }

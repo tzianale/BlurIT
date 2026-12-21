@@ -46,6 +46,18 @@ fn check(args: &[String]) -> ExitCode {
             };
             println!("  {mark} {}: {}  ({})", x.label, x.value, x.field);
         }
+        if let Some(g) = r.gps {
+            if let Some(l) = blurit_core::geo::locate(g.lat, g.lon) {
+                let town = l
+                    .town
+                    .map(|t| format!(", {} km from {t}", l.town_km.unwrap_or(0.0)))
+                    .unwrap_or_default();
+                println!(
+                    "  @@ Taken near {} ({} km away){town}  [{:.5}, {:.5}]",
+                    l.place, l.km, g.lat, g.lon
+                );
+            }
+        }
         for n in &r.notes {
             println!("  -- {n}");
         }

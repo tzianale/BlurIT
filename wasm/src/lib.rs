@@ -13,3 +13,9 @@ pub fn analyze(data: &[u8]) -> String {
 pub fn clean(data: &[u8]) -> Result<Vec<u8>, JsError> {
     blurit_core::clean(data).map_err(|e| JsError::new(&e.to_string()))
 }
+
+/// Nearest place and a small map for a GPS position, as JSON ("null" if none).
+#[wasm_bindgen]
+pub fn locate(lat: f64, lon: f64) -> String {
+    serde_json::to_string(&blurit_core::geo::locate(lat, lon)).unwrap_or_else(|_| "null".into())
+}

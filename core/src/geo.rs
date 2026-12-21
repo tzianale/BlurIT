@@ -146,7 +146,9 @@ pub fn locate(lat: f64, lon: f64) -> Option<Location> {
     let (d, i) = best?;
     let pl = p.get(i);
     let (town, town_km) = match town {
-        Some((td, ti)) if ti != i && td < 60.0 => (Some(p.get(ti).name), Some(round1(td))),
+        Some((td, ti)) if ti != i && td < 60.0 && !pl.name.contains(&p.get(ti).name) => {
+            (Some(p.get(ti).name), Some(round1(td)))
+        }
         _ => (None, None),
     };
     Some(Location {
@@ -168,7 +170,7 @@ fn round1(x: f64) -> f64 {
 
 const W: f64 = 320.0;
 const H: f64 = 200.0;
-const HALF_KM: f64 = 24.0; // half the map height
+const HALF_KM: f64 = 12.0; // half the map height
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -248,25 +250,43 @@ fn map_svg(lat: f64, lon: f64, p: &Places) -> String {
         .filter(|pl| pl.lon >= x0 && pl.lon <= x1)
         .collect();
     near.sort_by(|a, b| b.pop.cmp(&a.pop));
-    let mut placed: Vec<(f64, f64)> = vec![(W / 2.0, H / 2.0)];
-    for pl in near.iter().take(40) {
+    // Label boxes already used (x0, y0, x1, y1), starting with the pin.
+    let mut taken: Vec<(f64, f64, f64, f64)> = vec![
+        (
+            W / 2.0 - 10.0,
+            H / 2.0 - 10.0,
+            W / 2.0 + 10.0,
+            H / 2.0 + 10.0,
+        ),
+        (0.0, H - 26.0, 60.0, H),
+        (W - 120.0, H - 14.0, W, H),
+    ];
+    let overlaps = |a: (f64, f64, f64, f64), b: &(f64, f64, f64, f64)| {
+        a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
+    };
+    let mut shown = 0;
+    for pl in near.iter().take(60) {
         let (x, y) = to_px(pl.lat, pl.lon);
-        if placed
-            .iter()
-            .any(|(px, py)| (px - x).abs() < 70.0 && (py - y).abs() < 14.0)
-        {
+        let w = pl.name.chars().count() as f64 * 5.6 + 8.0;
+        let right = x + w < W - 4.0;
+        let label = if right {
+            (x - 3.0, y - 7.0, x + w, y + 6.0)
+        } else {
+            (x - w, y - 7.0, x + 3.0, y + 6.0)
+        };
+        if taken.iter().any(|b| overlaps(label, b)) {
             continue;
         }
-        placed.push((x, y));
-        let anchor = if x > W - 80.0 { "end" } else { "start" };
-        let dx = if anchor == "end" { -5.0 } else { 5.0 };
+        taken.push(label);
+        let (anchor, dx) = if right { ("start", 5.0) } else { ("end", -5.0) };
         svg.push_str(&format!(
             r##"<circle cx="{x:.1}" cy="{y:.1}" r="2.2" fill="#4a5361"/><text x="{:.1}" y="{:.1}" font-size="10" font-family="system-ui,sans-serif" fill="#2d3440" text-anchor="{anchor}">{}</text>"##,
             x + dx,
             y + 3.5,
             esc(&pl.name)
         ));
-        if placed.len() > 7 {
+        shown += 1;
+        if shown >= 7 {
             break;
         }
     }
@@ -275,10 +295,10 @@ fn map_svg(lat: f64, lon: f64, p: &Places) -> String {
     svg.push_str(&format!(
         r##"<circle cx="{cx}" cy="{cy}" r="9" fill="#c62828" fill-opacity="0.18"/><circle cx="{cx}" cy="{cy}" r="4.5" fill="#c62828" stroke="#fff" stroke-width="1.5"/>"##
     ));
-    // Scale bar: 10 km.
-    let bar = 10.0 * scale;
+    // Scale bar: 5 km.
+    let bar = 5.0 * scale;
     svg.push_str(&format!(
-        r##"<path d="M10,{y}h{bar:.1}" stroke="#2d3440" stroke-width="2"/><text x="10" y="{t}" font-size="9" font-family="system-ui,sans-serif" fill="#2d3440">10 km</text><text x="{r}" y="{t2}" font-size="8" font-family="system-ui,sans-serif" fill="#5b6472" text-anchor="end">GeoNames · Natural Earth</text></svg>"##,
+        r##"<path d="M10,{y}h{bar:.1}" stroke="#2d3440" stroke-width="2"/><text x="10" y="{t}" font-size="9" font-family="system-ui,sans-serif" fill="#2d3440">5 km</text><text x="{r}" y="{t2}" font-size="8" font-family="system-ui,sans-serif" fill="#5b6472" text-anchor="end">GeoNames · Natural Earth</text></svg>"##,
         y = H - 10.0,
         t = H - 14.0,
         r = W - 6.0,
@@ -307,6 +327,19 @@ mod tests {
             g.place
         );
         assert!(g.svg.starts_with("<svg") && g.svg.ends_with("</svg>"));
+    }
+
+    #[test]
+    fn writes_map_for_review() {
+        if let Ok(dir) = std::env::var("BLURIT_MAP_OUT") {
+            for (n, la, lo) in [
+                ("zurich", 47.3717, 8.539),
+                ("geneva", 46.2044, 6.1432),
+                ("kuesnacht", 47.318, 8.583),
+            ] {
+                std::fs::write(format!("{dir}/{n}.svg"), locate(la, lo).unwrap().svg).unwrap();
+            }
+        }
     }
 
     #[test]

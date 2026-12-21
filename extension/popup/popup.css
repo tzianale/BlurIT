@@ -52,3 +52,5 @@ li.red .label { color: #c62828; font-weight: 600; }
 .empty-hint { color: #5b6472; font-size: 12px; }
 
 footer { text-align: center; color: #5b6472; font-size: 11px; padding: 8px 12px 12px; }
+.where-text { color: #c62828; font-weight: 600; margin: 6px 0 4px; }
+.map { display: block; border-radius: 6px; height: auto; }

@@ -8,6 +8,7 @@ onmessage = async (e) => {
   try {
     await ready;
     const report = JSON.parse(wasm_bindgen.analyze(bytes));
+    if (report.gps) report.location = JSON.parse(wasm_bindgen.locate(report.gps.lat, report.gps.lon));
     let clean = null;
     let error = null;
     let remaining = [];

@@ -71,6 +71,20 @@ async function main() {
       }
       card.append(ul);
     }
+    const loc = f.report.location;
+    if (loc) {
+      let text = `Taken near ${loc.place}`;
+      if (loc.km >= 1) text += ` (${loc.km} km away)`;
+      if (loc.town) text += `, ${loc.town_km} km from ${loc.town}`;
+      card.append(el("p", "where-text", text));
+      const svg = new DOMParser().parseFromString(loc.svg, "image/svg+xml").documentElement;
+      if (svg && svg.nodeName === "svg") {
+        svg.setAttribute("width", "100%");
+        svg.removeAttribute("height");
+        svg.classList.add("map");
+        card.append(document.importNode(svg, true));
+      }
+    }
     for (const n of f.report.notes) card.append(el("p", "note", n));
     list.append(card);
   }

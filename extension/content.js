@@ -310,6 +310,23 @@
     setTimeout(() => t.remove(), 6000);
   }
 
+  // "Taken near …" and the map, drawn by the core from bundled data (no map tiles).
+  function locationBlock(loc) {
+    if (!loc) return null;
+    const box = el("div", "where");
+    let text = `Taken near ${loc.place}`;
+    if (loc.km >= 1) text += ` (${loc.km} km away)`;
+    if (loc.town) text += `, ${loc.town_km} km from ${loc.town}`;
+    box.append(el("p", "where-text", text));
+    const svg = new DOMParser().parseFromString(loc.svg, "image/svg+xml").documentElement;
+    if (svg && svg.nodeName === "svg") {
+      svg.setAttribute("width", "100%");
+      svg.removeAttribute("height");
+      box.append(document.importNode(svg, true));
+    }
+    return box;
+  }
+
   const SCORE_TEXT = { red: "Reveals personal data", yellow: "Reveals some details", green: "Nothing found" };
 
   // Shows the files and their findings; resolves with the user's choice.
@@ -345,6 +362,8 @@
           ul.append(el("li", "more", `and ${extra} more`));
         }
         card.append(ul);
+        const where = locationBlock(res.report.location);
+        if (where) card.append(where);
         if (res.report.score !== "green" && !res.clean) {
           card.append(el("p", "warn", `Can't be cleaned: ${res.error}`));
         }
@@ -420,6 +439,9 @@
     li.red .label { color: #c62828; font-weight: 600; }
     li.more { list-style: none; color: #5b6472; margin-left: -16px; }
     .hint { margin: -4px 0 10px; color: #5b6472; font-size: 12px; }
+    .where { margin: 6px 0 2px; }
+    .where-text { margin: 0 0 4px; font-weight: 600; color: #c62828; }
+    .where svg { display: block; border-radius: 6px; max-width: 100%; height: auto; }
     .warn { margin: 6px 0 0; color: #8a4b00; font-size: 12px; }
     .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
     button { font: inherit; border-radius: 7px; padding: 7px 12px; cursor: pointer; border: 1px solid transparent; }
