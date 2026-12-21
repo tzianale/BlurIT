@@ -5,10 +5,9 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <!-- Hero panel (AdGuard-style) -->
   <div class="hero">
     <div class="hero-top">
-      <svg class="logo" viewBox="0 0 20 20" width="20" height="20">
+      <svg class="logo" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
         <rect x="2" y="1" width="12" height="16" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
         <line x1="5" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.2"/>
         <line x1="5" y1="9" x2="11" y2="9" stroke="currentColor" stroke-width="1.2"/>
@@ -18,41 +17,24 @@
       </svg>
       <span class="hero-title">BlurIt</span>
     </div>
-
-    <div class="stats">
-      <div class="stat-main">
-        <span id="counter-number" class="stat-number">0</span>
-        <span class="stat-label">files scanned</span>
+    <div class="site">
+      <div class="site-label">On <strong id="host">this site</strong></div>
+      <div class="rules" role="radiogroup" aria-label="What BlurIt does on this site">
+        <button data-rule="clean" role="radio">Always clean</button>
+        <button data-rule="ask" role="radio">Ask me</button>
+        <button data-rule="never" role="radio">Never touch</button>
       </div>
-      <div class="stat-sub">
-        <span id="counter-detail" class="stat-detail"></span>
-      </div>
-    </div>
-
-    <div class="hero-controls">
-      <label class="toggle" title="Show notifications when metadata is found">
-        <input type="checkbox" id="notif-toggle" checked>
-        <span class="toggle-slider"></span>
-        <span class="toggle-text">Notifications</span>
-      </label>
-      <button id="clear-btn" title="Clear scan history">Clear history</button>
+      <div id="rule-hint" class="rule-hint"></div>
     </div>
   </div>
 
-  <!-- File list -->
   <div id="file-list"></div>
   <div id="empty">
-    <svg class="empty-icon" viewBox="0 0 24 24" width="36" height="36">
-      <rect x="4" y="2" width="16" height="20" rx="2" fill="none" stroke="#bbb" stroke-width="1.5"/>
-      <line x1="8" y1="8" x2="16" y2="8" stroke="#bbb" stroke-width="1.2"/>
-      <line x1="8" y1="12" x2="16" y2="12" stroke="#bbb" stroke-width="1.2"/>
-      <line x1="8" y1="16" x2="12" y2="16" stroke="#bbb" stroke-width="1.2"/>
-    </svg>
-    <p class="empty-title">No files scanned yet</p>
-    <p class="empty-hint">Select a file on any webpage and BlurIt will show you what metadata it contains.</p>
+    <p class="empty-title">No files on this page yet</p>
+    <p class="empty-hint">Pick, drop or paste a file on this page and BlurIt shows what it reveals before it's uploaded.</p>
   </div>
 
-  <footer>All processing happens locally. Nothing leaves your browser.</footer>
+  <footer>Everything runs on your computer. Nothing is sent anywhere.</footer>
   <script src="popup.js"></script>
 </body>
 </html>

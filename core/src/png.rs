@@ -218,6 +218,16 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
         if !is_kept(&c.kind) {
             continue;
         }
+        if &c.kind == b"iCCP" {
+            // The profile name is free text: replace it, keep the colour data.
+            let Some(nul) = c.data.iter().position(|&b| b == 0) else {
+                continue;
+            };
+            let mut body = b"ICC Profile\0".to_vec();
+            body.extend_from_slice(&c.data[nul + 1..]);
+            write_chunk(&mut out, b"iCCP", &body);
+            continue;
+        }
         out.extend_from_slice(&d[c.start..c.end]);
         has_end |= &c.kind == b"IEND";
     }
@@ -225,4 +235,37 @@ pub fn clean(d: &[u8]) -> Result<Vec<u8>, CleanError> {
         out.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
     }
     Ok(out)
+}
+
+fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    let mut crc = crc32(0xFFFF_FFFF, kind);
+    crc = crc32(crc, body);
+    out.extend_from_slice(&(crc ^ 0xFFFF_FFFF).to_be_bytes());
+}
+
+fn crc32(mut crc: u32, data: &[u8]) -> u32 {
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn crc_matches_iend() {
+        let mut v = Vec::new();
+        super::write_chunk(&mut v, b"IEND", &[]);
+        assert_eq!(&v[8..], &[0xAE, 0x42, 0x60, 0x82]);
+    }
 }

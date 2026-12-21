@@ -1,396 +1,297 @@
-document.addEventListener("change", async (event) => {
-    if (event.target.type !== "file") return;
+// BlurIt content script: catches files before the page sees them (file picker,
+// drag-and-drop, paste), asks the background what they leak, and hands the page
+// either a clean copy or the original. It never drops an upload by itself: if
+// anything fails, the original goes through.
+(() => {
+  if (window.__bluritLoaded) return;
+  window.__bluritLoaded = true;
 
-    const files = event.target.files;
-    for (let fi = 0; fi < files.length; fi++) {
-        const pageFile = files[fi];
+  const host = location.hostname;
+  let rule = "ask"; // "clean" | "ask" | "never"
+  let replaying = false; // true while we re-dispatch an event ourselves
+  let bypassOnce = false; // let the next drop/paste through untouched
+  const pending = new WeakSet();
 
-        // Read file as data URL (string), then decode to ArrayBuffer.
-        // This completely breaks Firefox's Xray wrapper chain — strings
-        // are always copied across compartments, so the resulting
-        // ArrayBuffer is guaranteed to be in our content-script world.
-        const fileData = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-                const dataUrl = reader.result;
-                const base64 = dataUrl.substring(dataUrl.indexOf(",") + 1);
-                const bin = atob(base64);
-                const buf = new ArrayBuffer(bin.length);
-                const view = new Uint8Array(buf);
-                for (let i = 0; i < bin.length; i++) view[i] = bin.charCodeAt(i);
-                resolve(buf);
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(pageFile);
-        });
-        const fileName = pageFile.name;
-        const fileType = pageFile.type;
-        const fileSize = pageFile.size;
+  browser.storage.local.get("rules").then((d) => {
+    rule = ((d.rules || {})[host]) || "ask";
+  });
+  browser.storage.onChanged.addListener((ch) => {
+    if (ch.rules) rule = ((ch.rules.newValue || {})[host]) || "ask";
+  });
 
-        const result = {
-            name: fileName,
-            size: fileSize,
-            type: fileType,
-            metadata: {},
-            warnings: [],
-        };
+  const isFileInput = (el) => el instanceof HTMLInputElement && el.type === "file";
+  const realTarget = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
 
-        // Pass the raw ArrayBuffer directly to extractors
-        // (NOT file.arrayBuffer() which can trigger Xray errors)
-        switch (fileType) {
-            case "application/pdf":
-                result.metadata = PDFExtractMetadata(fileData);
-                break;
-            case "image/jpeg":
-                result.metadata = JPEGExtractMetadata(fileData);
-                break;
-            case "image/png":
-                result.metadata = PNGExtractMetadata(fileData);
-                break;
-            case "image/webp":
-                result.metadata = WebPExtractMetadata(fileData);
-                break;
-            case "image/heic":
-            case "image/heif":
-                result.metadata = HEIFExtractMetadata(fileData);
-                break;
-            case "image/tiff":
-                result.metadata = TIFFExtractMetadata(fileData);
-                break;
-            case "image/gif":
-                result.metadata = GIFExtractMetadata(fileData);
-                break;
-            default:
-                result.metadata = { info: "No extractor for this file type" };
-                break;
-        }
+  function replay(fn) {
+    replaying = true;
+    try { fn(); } finally { replaying = false; }
+  }
 
-        const m = result.metadata;
-        if (m.gps) result.warnings.push("File contains GPS location data");
-        if (m.Artist || m.Author || m.author) result.warnings.push("File contains author/artist identity");
-        if (m.exifPresent) result.warnings.push("File contains EXIF metadata (may include GPS)");
+  // ---------- Deciding what to upload ----------
 
-        console.log("BlurIt:", result);
-
-        try {
-            browser.runtime.sendMessage({ type: "metadata", data: result });
-        } catch (e) {}
-    }
-});
-
-
-
-// ===================== Extractors =====================
-
-function PDFExtractMetadata(buffer) {
+  // Returns { files } (what to hand the page) or { cancel: true }.
+  async function decide(files) {
+    let results;
     try {
-        const text = new TextDecoder().decode(new Uint8Array(buffer));
-        const field = (name) => (text.match(new RegExp(`\\/${name}\\s*\\((.*?)\\)`)) || [, null])[1];
-        return {
-            format: "PDF",
-            Author: field("Author"),
-            Title: field("Title"),
-            Subject: field("Subject"),
-            Keywords: field("Keywords"),
-            Creator: field("Creator"),
-            Producer: field("Producer"),
-            CreationDate: field("CreationDate"),
-            ModDate: field("ModDate"),
-        };
+      results = await withTimeout(browser.runtime.sendMessage({ type: "inspect", files }), 60000);
     } catch (e) {
-        return { format: "PDF", error: e.message };
+      toast("BlurIt couldn't check this file, so it was left unchanged.");
+      return { files };
     }
-}
+    const flagged = results.some((r) => r.report.score !== "green");
+    let choice;
+    if (!flagged) {
+      choice = { files, outcome: "nothing found" };
+    } else if (rule === "clean") {
+      const out = results.map((r, i) => r.clean || files[i]);
+      const cleaned = results.filter((r) => r.clean).length;
+      if (cleaned) toast(`BlurIt removed hidden data from ${cleaned} file${cleaned > 1 ? "s" : ""}.`);
+      const failed = results.find((r) => r.report.score !== "green" && !r.clean);
+      if (failed) toast(`${failed.name}: uploaded unchanged, because ${failed.error}`);
+      choice = { files: out, outcome: "auto" };
+    } else {
+      choice = await panel(results, files);
+    }
+    const outcomes = results.map((r, i) => [
+      r.name,
+      choice.cancel ? "cancelled" : choice.outcome === "nothing found" ? "nothing found"
+        : choice.files[i] === files[i] ? "original" : "clean",
+    ]);
+    browser.runtime.sendMessage({ type: "outcome", outcomes }).catch(() => {});
+    return choice;
+  }
 
-function JPEGExtractMetadata(buffer) {
+  function withTimeout(p, ms) {
+    return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+  }
+
+  function toFileList(files) {
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    return dt;
+  }
+
+  // ---------- File picker ----------
+
+  function onPick(e) {
+    if (replaying || rule === "never") return;
+    const input = realTarget(e);
+    if (!isFileInput(input) || !input.files || input.files.length === 0) return;
+    e.stopImmediatePropagation();
+    if (pending.has(input)) return; // the second event of the input/change pair
+    pending.add(input);
+    const files = Array.from(input.files);
+    decide(files).then((choice) => {
+      if (choice.cancel) {
+        input.value = "";
+        return;
+      }
+      if (choice.files.some((f, i) => f !== files[i])) input.files = toFileList(choice.files).files;
+      replay(() => {
+        input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }).finally(() => pending.delete(input));
+  }
+  window.addEventListener("input", onPick, true);
+  window.addEventListener("change", onPick, true);
+
+  // ---------- Drag and drop ----------
+
+  window.addEventListener("drop", (e) => {
+    if (replaying || rule === "never") return;
+    const dt = e.dataTransfer;
+    if (!dt || !dt.files || dt.files.length === 0) return;
+    const target = realTarget(e);
+    if (isFileInput(target)) return; // the browser fills the input; onPick handles it
+    if (bypassOnce) { bypassOnce = false; return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const files = Array.from(dt.files);
+    const init = {
+      bubbles: true, cancelable: true, composed: true,
+      clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
+      ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey,
+    };
+    decide(files).then((choice) => {
+      if (choice.cancel) return;
+      const ev = new DragEvent("drop", { ...init, dataTransfer: toFileList(choice.files) });
+      replay(() => target.dispatchEvent(ev));
+      if (!ev.defaultPrevented) {
+        // The page relied on the browser's own drop handling, which a re-sent event can't trigger.
+        bypassOnce = true;
+        toast("This page didn't take the file from BlurIt. Drop it again to upload it unchanged.");
+      }
+    });
+  }, true);
+
+  // ---------- Paste ----------
+
+  const canReplayPaste = (() => {
     try {
-        const data = new DataView(buffer);
-
-        let offset = 2;
-        let tiffStart = -1;
-
-        while (offset < data.byteLength - 3) {
-            if (data.getUint8(offset) !== 0xFF) break;
-            const marker = data.getUint8(offset + 1);
-            const segmentLength = data.getUint16(offset + 2);
-
-            if (marker === 0xE1 &&
-                data.getUint8(offset + 4) === 0x45 &&
-                data.getUint8(offset + 5) === 0x78 &&
-                data.getUint8(offset + 6) === 0x69 &&
-                data.getUint8(offset + 7) === 0x66 &&
-                data.getUint8(offset + 8) === 0x00 &&
-                data.getUint8(offset + 9) === 0x00
-            ) {
-                tiffStart = offset + 10;
-                break;
-            }
-            offset += 2 + segmentLength;
-        }
-
-        if (tiffStart === -1) return { format: "JPEG", info: "No EXIF data found" };
-
-        const byteOrder = data.getUint16(tiffStart);
-        if (byteOrder !== 0x4949 && byteOrder !== 0x4D4D) return { format: "JPEG", info: "Invalid TIFF byte order" };
-        const le = byteOrder === 0x4949;
-
-        if (data.getUint16(tiffStart + 2, le) !== 0x002A) return { format: "JPEG", info: "Invalid TIFF magic" };
-
-        const ifd0Offset = data.getUint32(tiffStart + 4, le);
-        const tags = readIFD(data, tiffStart, tiffStart + ifd0Offset, le);
-
-        const EXIF_TAG_MAP = {
-            0x010F: "Make", 0x0110: "Model", 0x0131: "Software",
-            0x0132: "DateTime", 0x9003: "DateTimeOriginal", 0x9004: "DateTimeDigitized",
-            0x013B: "Artist", 0x8298: "Copyright",
-        };
-
-        const result = { format: "JPEG" };
-        for (const [id, name] of Object.entries(EXIF_TAG_MAP)) {
-            if (tags[id] !== undefined) result[name] = tags[id];
-        }
-
-        const gpsIFDOffset = tags[0x8825];
-        if (gpsIFDOffset !== undefined) {
-            const gpsTags = readIFD(data, tiffStart, tiffStart + gpsIFDOffset, le);
-            const gps = {};
-            const GPS_TAG_MAP = {
-                0x0001: "LatitudeRef", 0x0002: "Latitude",
-                0x0003: "LongitudeRef", 0x0004: "Longitude",
-                0x0005: "AltitudeRef", 0x0006: "Altitude",
-                0x001D: "DateStamp",
-            };
-            for (const [id, name] of Object.entries(GPS_TAG_MAP)) {
-                if (gpsTags[id] === undefined) continue;
-                const val = gpsTags[id];
-                if (id == 0x0002 || id == 0x0004) {
-                    gps[name] = `${val[0]}\u00B0 ${val[1]}' ${val[2].toFixed(2)}"`;
-                } else {
-                    gps[name] = val;
-                }
-            }
-            if (Object.keys(gps).length > 0) result.gps = gps;
-        }
-
-        return result;
+      const dt = new DataTransfer();
+      dt.items.add(new File(["x"], "x.txt", { type: "text/plain" }));
+      const ev = new ClipboardEvent("paste", { clipboardData: dt });
+      return !!(ev.clipboardData && ev.clipboardData.files.length === 1);
     } catch (e) {
-        return { format: "JPEG", error: e.message };
+      return false;
     }
-}
+  })();
 
-function readIFD(data, tiffStart, ifdOffset, le) {
-    const tags = {};
-    const count = data.getUint16(ifdOffset, le);
-    for (let i = 0; i < count; i++) {
-        const entry = ifdOffset + 2 + i * 12;
-        const tagId = data.getUint16(entry, le);
-        const type = data.getUint16(entry + 2, le);
-        const num = data.getUint32(entry + 4, le);
-        tags[tagId] = readTagValue(data, tiffStart, entry + 8, type, num, le);
+  window.addEventListener("paste", (e) => {
+    if (replaying || rule === "never") return;
+    const cd = e.clipboardData;
+    if (!cd || !cd.files || cd.files.length === 0) return;
+    if (bypassOnce) { bypassOnce = false; return; }
+    const files = Array.from(cd.files);
+    if (!canReplayPaste) {
+      // Can't hand the page a different file: warn instead, without blocking.
+      browser.runtime.sendMessage({ type: "inspect", files }).then((results) => {
+        const bad = results.filter((r) => r.report.score !== "green");
+        if (bad.length) panel(results, files, { warnOnly: true });
+      }).catch(() => {});
+      return;
     }
-    return tags;
-}
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const target = realTarget(e);
+    decide(files).then((choice) => {
+      if (choice.cancel) return;
+      const ev = new ClipboardEvent("paste", {
+        bubbles: true, cancelable: true, composed: true, clipboardData: toFileList(choice.files),
+      });
+      replay(() => target.dispatchEvent(ev));
+      if (!ev.defaultPrevented) {
+        bypassOnce = true;
+        toast("This page didn't take the file from BlurIt. Paste again to upload it unchanged.");
+      }
+    });
+  }, true);
 
-function readTagValue(data, tiffStart, inlineOffset, type, count, le) {
-    const TYPE_SIZE = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
-    const size = (TYPE_SIZE[type] ?? 1) * count;
-    const dataOffset = size > 4
-        ? data.getUint32(inlineOffset, le) + tiffStart
-        : inlineOffset;
+  // ---------- In-page UI (closed shadow root, so the page can't read or style it) ----------
 
-    switch (type) {
-        case 2: {
-            let s = "";
-            for (let i = 0; i < count - 1; i++)
-                s += String.fromCharCode(data.getUint8(dataOffset + i));
-            return s.trim();
+  let ui = null;
+  function root() {
+    if (ui) return ui;
+    const hostEl = document.createElement("blurit-panel");
+    hostEl.style.cssText = "all: initial; position: fixed; z-index: 2147483647; right: 16px; bottom: 16px;";
+    const shadow = hostEl.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = CSS;
+    shadow.append(style);
+    (document.body || document.documentElement).append(hostEl);
+    ui = shadow;
+    return ui;
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function toast(text) {
+    const r = root();
+    const t = el("div", "toast", text);
+    r.append(t);
+    setTimeout(() => t.remove(), 6000);
+  }
+
+  const SCORE_TEXT = { red: "Reveals personal data", yellow: "Reveals some details", green: "Nothing found" };
+
+  // Shows the files and their findings; resolves with the user's choice.
+  function panel(results, files, opts = {}) {
+    return new Promise((resolve) => {
+      const r = root();
+      const box = el("section", "panel");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "BlurIt");
+      box.append(el("h2", null, opts.warnOnly ? "This pasted file reveals data" : "Before you upload"));
+
+      for (const res of results) {
+        const card = el("div", "file " + res.report.score);
+        const head = el("div", "file-head");
+        head.append(el("span", "dot"), el("strong", "name", res.name));
+        card.append(head, el("div", "verdict", SCORE_TEXT[res.report.score]));
+        const ul = el("ul");
+        const seen = new Set();
+        for (const f of res.report.findings) {
+          const key = f.label + f.value;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const li = el("li", f.severity);
+          li.append(el("span", "label", f.label + ": "), el("span", "value", f.value));
+          ul.append(li);
         }
-        case 3: {
-            if (count === 1) return data.getUint16(dataOffset, le);
-            return Array.from({ length: count }, (_, i) => data.getUint16(dataOffset + i * 2, le));
+        if (ul.children.length > 6) {
+          const extra = ul.children.length - 5;
+          while (ul.children.length > 5) ul.lastChild.remove();
+          ul.append(el("li", "more", `and ${extra} more`));
         }
-        case 4: {
-            if (count === 1) return data.getUint32(dataOffset, le);
-            return Array.from({ length: count }, (_, i) => data.getUint32(dataOffset + i * 4, le));
+        card.append(ul);
+        if (res.report.score !== "green" && !res.clean) {
+          card.append(el("p", "warn", `Can't be cleaned: ${res.error}`));
         }
-        case 5: {
-            const rational = (off) => {
-                const n = data.getUint32(off, le);
-                const d = data.getUint32(off + 4, le);
-                return d !== 0 ? n / d : 0;
-            };
-            if (count === 1) return rational(dataOffset);
-            return Array.from({ length: count }, (_, i) => rational(dataOffset + i * 8));
+        box.append(card);
+      }
+
+      const actions = el("div", "actions");
+      const done = (choice) => { box.remove(); resolve(choice); };
+      if (opts.warnOnly) {
+        const ok = el("button", "primary", "OK");
+        ok.onclick = () => done({ files });
+        actions.append(ok);
+      } else {
+        const anyClean = results.some((x) => x.clean);
+        if (anyClean) {
+          const clean = el("button", "primary", "Upload clean copy");
+          clean.onclick = () => done({ files: results.map((x, i) => x.clean || files[i]), outcome: "clean" });
+          actions.append(clean);
         }
-        case 1:
-        case 7:
-            if (count === 1) return data.getUint8(dataOffset);
-            return Array.from({ length: count }, (_, i) => data.getUint8(dataOffset + i));
-        default:
-            return null;
+        const orig = el("button", anyClean ? "secondary" : "primary", "Upload original");
+        orig.onclick = () => done({ files, outcome: "original" });
+        const cancel = el("button", "link", "Cancel");
+        cancel.onclick = () => done({ cancel: true });
+        actions.append(orig, cancel);
+      }
+      box.append(actions);
+      r.append(box);
+      box.querySelector("button")?.focus();
+    });
+  }
+
+  const CSS = `
+    :host { all: initial; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .panel, .toast {
+      width: 340px; max-height: 70vh; overflow: auto; margin-top: 8px;
+      background: #fff; color: #1d2430; border-radius: 10px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.22), 0 0 0 1px rgba(0,0,0,.06);
+      font-size: 13px; line-height: 1.4;
     }
-}
-
-function PNGExtractMetadata(buffer) {
-    try {
-        const data = new DataView(buffer);
-        let offset = 8;
-        const fields = {};
-
-        while (offset + 12 <= buffer.byteLength) {
-            const length = data.getUint32(offset);
-            if (offset + 12 + length > buffer.byteLength) break;
-
-            const type =
-                String.fromCharCode(data.getUint8(offset + 4)) +
-                String.fromCharCode(data.getUint8(offset + 5)) +
-                String.fromCharCode(data.getUint8(offset + 6)) +
-                String.fromCharCode(data.getUint8(offset + 7));
-
-            if (type === "tEXt") {
-                const raw = new Uint8Array(buffer.slice(offset + 8, offset + 8 + length));
-                const nullIdx = raw.indexOf(0);
-                if (nullIdx !== -1) {
-                    const key = new TextDecoder().decode(raw.slice(0, nullIdx));
-                    const val = new TextDecoder().decode(raw.slice(nullIdx + 1));
-                    fields[key] = val;
-                }
-            } else if (type === "zTXt") {
-                const raw = new Uint8Array(buffer.slice(offset + 8, offset + 8 + length));
-                const nullIdx = raw.indexOf(0);
-                if (nullIdx !== -1) {
-                    const key = new TextDecoder().decode(raw.slice(0, nullIdx));
-                    fields[key] = "(compressed data)";
-                }
-            } else if (type === "iTXt") {
-                const raw = new Uint8Array(buffer.slice(offset + 8, offset + 8 + length));
-                const nullIdx = raw.indexOf(0);
-                if (nullIdx !== -1) {
-                    const key = new TextDecoder().decode(raw.slice(0, nullIdx));
-                    const compressionFlag = raw[nullIdx + 1];
-                    let pos = nullIdx + 3;
-                    pos = raw.indexOf(0, pos);
-                    if (pos !== -1) {
-                        pos = raw.indexOf(0, pos + 1);
-                        if (pos !== -1) {
-                            const textData = raw.slice(pos + 1);
-                            fields[key] = compressionFlag === 1
-                                ? "(compressed data)"
-                                : new TextDecoder().decode(textData);
-                        }
-                    }
-                }
-            }
-
-            if (type === "IEND") break;
-            offset += 12 + length;
-        }
-
-        for (const key of Object.keys(fields)) {
-            if (fields[key].length > 300) {
-                fields[key] = fields[key].substring(0, 300) + "...";
-            }
-        }
-
-        return { format: "PNG", ...fields };
-    } catch (e) {
-        return { format: "PNG", error: e.message };
-    }
-}
-
-function WebPExtractMetadata(buffer) {
-    try {
-        const ascii = new TextDecoder().decode(new Uint8Array(buffer));
-        return {
-            format: "WebP",
-            exifPresent: ascii.includes("Exif"),
-            xmpPresent: ascii.includes("XMP"),
-        };
-    } catch (e) {
-        return { format: "WebP", error: e.message };
-    }
-}
-
-function HEIFExtractMetadata(buffer) {
-    try {
-        const ascii = new TextDecoder().decode(new Uint8Array(buffer.slice(0, 2048)));
-        return {
-            format: "HEIF",
-            validHEIC: ascii.includes("ftypheic") || ascii.includes("ftypheif"),
-            exifPresent: ascii.includes("Exif"),
-        };
-    } catch (e) {
-        return { format: "HEIF", error: e.message };
-    }
-}
-
-function TIFFExtractMetadata(buffer) {
-    try {
-        const ascii = new TextDecoder().decode(new Uint8Array(buffer));
-        return {
-            format: "TIFF",
-            exifPresent: ascii.includes("Exif"),
-        };
-    } catch (e) {
-        return { format: "TIFF", error: e.message };
-    }
-}
-
-function GIFExtractMetadata(buffer) {
-    try {
-        const bytes = new Uint8Array(buffer);
-        const comments = [];
-
-        let pos = 6;
-        const packed = bytes[pos + 4];
-        const hasGCT = (packed & 0x80) !== 0;
-        const gctSize = hasGCT ? 3 * (1 << ((packed & 0x07) + 1)) : 0;
-        pos += 7 + gctSize;
-
-        while (pos < bytes.length) {
-            if (bytes[pos] === 0x3B) break;
-            if (bytes[pos] === 0x21) {
-                const label = bytes[pos + 1];
-                pos += 2;
-                if (label === 0xFE) {
-                    let comment = "";
-                    while (pos < bytes.length) {
-                        const blockSize = bytes[pos++];
-                        if (blockSize === 0) break;
-                        for (let i = 0; i < blockSize && pos < bytes.length; i++) {
-                            comment += String.fromCharCode(bytes[pos++]);
-                        }
-                    }
-                    if (comment) comments.push(comment);
-                } else {
-                    while (pos < bytes.length) {
-                        const blockSize = bytes[pos++];
-                        if (blockSize === 0) break;
-                        pos += blockSize;
-                    }
-                }
-            } else if (bytes[pos] === 0x2C) {
-                pos += 9;
-                const imgPacked = bytes[pos];
-                const hasLCT = (imgPacked & 0x80) !== 0;
-                const lctSize = hasLCT ? 3 * (1 << ((imgPacked & 0x07) + 1)) : 0;
-                pos += 1 + lctSize;
-                pos++;
-                while (pos < bytes.length) {
-                    const blockSize = bytes[pos++];
-                    if (blockSize === 0) break;
-                    pos += blockSize;
-                }
-            } else {
-                pos++;
-            }
-        }
-
-        return {
-            format: "GIF",
-            Comment: comments.length > 0 ? comments.join("\n") : null,
-        };
-    } catch (e) {
-        return { format: "GIF", error: e.message };
-    }
-}
+    .panel { padding: 14px 16px 12px; }
+    .toast { padding: 10px 14px; background: #1d2430; color: #fff; }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650; color: #3d6cb3; }
+    .file { border-left: 4px solid #2e7d32; padding: 6px 0 6px 10px; margin-bottom: 10px; }
+    .file.yellow { border-color: #c98a00; } .file.red { border-color: #c62828; }
+    .file-head { display: flex; align-items: center; gap: 6px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #2e7d32; flex: none; }
+    .yellow .dot { background: #c98a00; } .red .dot { background: #c62828; }
+    .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .verdict { color: #5b6472; font-size: 12px; margin: 2px 0 4px; }
+    ul { margin: 0; padding: 0 0 0 16px; }
+    li { margin: 2px 0; overflow-wrap: anywhere; }
+    li.red .label { color: #c62828; font-weight: 600; }
+    li.more { list-style: none; color: #5b6472; margin-left: -16px; }
+    .warn { margin: 6px 0 0; color: #8a4b00; font-size: 12px; }
+    .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+    button { font: inherit; border-radius: 7px; padding: 7px 12px; cursor: pointer; border: 1px solid transparent; }
+    .primary { background: #3d6cb3; color: #fff; font-weight: 600; }
+    .primary:hover { background: #335b98; }
+    .secondary { background: #fff; color: #1d2430; border-color: #c5cbd5; }
+    .secondary:hover { background: #f0f1f3; }
+    .link { background: none; color: #5b6472; padding: 7px 4px; }
+    button:focus-visible { outline: 2px solid #3d6cb3; outline-offset: 2px; }
+  `;
+})();

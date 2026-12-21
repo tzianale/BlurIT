@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
   "name": "BlurIt",
-  "version": "1.0.0",
-  "description": "View metadata (EXIF, GPS, PDF info) of files before uploading. Warns about embedded personal data.",
+  "version": "2.0.0",
+  "description": "Shows what your files reveal (location, names, camera serials, hidden content) and uploads a clean copy instead.",
   "author": "ShilaHunter",
 
   "browser_specific_settings": {
     "gecko": {
       "id": "blurit@shilahunter.proton.me",
-      "strict_min_version": "109.0",
+      "strict_min_version": "128.0",
       "data_collection_permissions": {
         "required": ["none"]
       }
@@ -32,16 +32,21 @@
   },
 
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["wasm/blurit_wasm.js", "background.js"]
   },
 
-  "permissions": ["storage", "notifications"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'"
+  },
+
+  "permissions": ["storage"],
 
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_start",
+      "all_frames": true
     }
   ]
 }

@@ -147,3 +147,28 @@ fn unknown_and_damaged_files_never_panic() {
         let _ = clean(&d[..cut]);
     }
 }
+
+#[test]
+fn png_profile_name_is_replaced() {
+    // Insert an iCCP chunk with a personal profile name after IHDR.
+    let d = sample("png/clean.png");
+    let profile =
+        std::fs::read("/usr/share/color/icc/colord/AdobeRGB1998.icc").unwrap_or(vec![0; 128]);
+    let mut body = b"Alexis home scanner\0\0".to_vec();
+    body.extend(miniz_oxide::deflate::compress_to_vec_zlib(&profile, 6));
+    let mut chunk = (body.len() as u32).to_be_bytes().to_vec();
+    chunk.extend_from_slice(b"iCCP");
+    chunk.extend_from_slice(&body);
+    chunk.extend_from_slice(&[0; 4]); // CRC is not checked by the decoder we use
+    let ihdr_end = 8 + 25;
+    let mut png = d[..ihdr_end].to_vec();
+    png.extend(chunk);
+    png.extend_from_slice(&d[ihdr_end..]);
+
+    let c = clean(&png).unwrap();
+    assert!(blurit_core::xmp::find(&c, b"Alexis").is_none());
+    assert!(blurit_core::xmp::find(&c, b"ICC Profile\0").is_some());
+    let a = image::load_from_memory(&d).unwrap().to_rgba8();
+    let b = image::load_from_memory(&c).unwrap().to_rgba8();
+    assert!(a == b);
+}
